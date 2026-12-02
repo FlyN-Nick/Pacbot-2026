@@ -61,6 +61,7 @@ assert low_level.s is None
             state, "/tmp/model.ckpt", False,
             hybrid_mode=False, force_no_bot=False, speed=None, search=None,
             search_max_sims=512, search_budget=0.5, search_temperature=0.3,
+            search_leaf_batch=None, search_threads=4, search_budgets=None,
         )
 
     def test_hybrid_strategy_enables_astar_fallback(self):
@@ -81,6 +82,7 @@ assert low_level.s is None
             state, "/tmp/model.ckpt", False,
             hybrid_mode=True, force_no_bot=False, speed=None, search=None,
             search_max_sims=512, search_budget=0.5, search_temperature=0.3,
+            search_leaf_batch=None, search_threads=4, search_budgets=None,
         )
 
 

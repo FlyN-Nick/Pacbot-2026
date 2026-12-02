@@ -30,6 +30,7 @@ from pathfinding import find_path
 
 # Argument parser for command-line arguments
 import argparse
+from pathlib import Path
 from typing import Sequence
 
 import sys
@@ -37,6 +38,12 @@ import sys
 import numpy as np
 
 from time import time
+
+_RL_BEST_CHECKPOINTS = Path(__file__).resolve().parents[1] / 'curc-pacbot-rl' / 'src' / 'best_checkpoints'
+DEFAULT_CHECKPOINT = str(_RL_BEST_CHECKPOINTS / 'exp20-az-graph-fresh' / 'model-latest.ckpt.pt')
+DEFAULT_BUDGETS = str(_RL_BEST_CHECKPOINTS / 'budgets.json')
+DEFAULT_DQN_SEARCH = 'mac-graph-b8'
+DEFAULT_SEARCH_THREADS = 4
 
 # Get the connect URL from the config.json file
 def getConnectURL() -> str:
@@ -58,7 +65,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	parser.add_argument('--strategy', choices=['astar', 'dqn', 'hybrid'], default='astar',
 	                    help='Decision strategy: astar, dqn, or hybrid (default: astar)')
 	parser.add_argument('--checkpoint', type=str, default=None,
-	                    help='Path to DQN checkpoint .pt file (required for dqn or hybrid)')
+	                    help='Path to checkpoint .pt file (default for dqn/hybrid: exp20-az-graph-fresh)')
 	parser.add_argument('--competition_mode', action=argparse.BooleanOptionalAction, default=True,
 	                    help='Suppress sending location updates to the game server (for physical competition use)')
 	parser.add_argument('--force_no_bot', action='store_true',
@@ -70,19 +77,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	parser.add_argument('--log-speed', metavar='CSV', default=None,
 	                    help='Record the game ticks Pacman takes per cell to this file '
 	                    '(summarize with: python speedLogger.py summarize CSV)')
-	parser.add_argument('--search', default='off',
+	parser.add_argument('--search', default=None,
 	                    help='DQN/AlphaZero: play every move with the Gumbel search through the Rust game '
-	                    '(needs --extra search): "off" (default), a number of simulations per move, '
-	                    'or "auto" to scale them to the time a move takes at Pacman\'s speed')
+	                    '(needs --extra search): "off" (default for astar), a named budget in '
+	                    '--search-budgets (default "mac-graph-b8" for dqn/hybrid), a number of '
+	                    'simulations per move, or "auto" to scale them to Pacman\'s speed')
 	parser.add_argument('--search-max-sims', type=int, default=512,
 	                    help='With --search auto: the most simulations per move (default 512)')
 	parser.add_argument('--search-budget', type=float, default=0.5,
 	                    help='With --search auto: the share of a move\'s time to search for (default 0.5)')
 	parser.add_argument('--search-temperature', type=float, default=0.3,
 	                    help='With --search and a DQN: the move priors are its Q values over this (default 0.3)')
+	parser.add_argument('--search-leaf-batch', type=int, default=None,
+	                    help='With --search: simulations per network call (default: budget\'s rule, or 1)')
+	parser.add_argument('--search-threads', type=int, default=DEFAULT_SEARCH_THREADS,
+	                    help=f'With --search on CPU: PyTorch threads (default {DEFAULT_SEARCH_THREADS})')
+	parser.add_argument('--search-budgets', type=str, default=DEFAULT_BUDGETS,
+	                    help='JSON file of named per-speed simulation budgets')
 	args = parser.parse_args(argv)
-	if args.strategy in ('dqn', 'hybrid') and not args.checkpoint:
-		parser.error(f'--checkpoint is required when --strategy={args.strategy}')
+	if args.strategy in ('dqn', 'hybrid'):
+		if args.checkpoint is None:
+			args.checkpoint = DEFAULT_CHECKPOINT
+		if args.search is None:
+			args.search = DEFAULT_DQN_SEARCH
+	elif args.search is None:
+		args.search = 'off'
 	if args.speed != 'live':
 		try:
 			args.speed = float(args.speed)
@@ -94,9 +113,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 		try:
 			args.search = int(args.search)
 		except ValueError:
-			parser.error(f'--search must be "off", "auto" or a number of simulations, not {args.search!r}')
-		if args.search < 1:
-			parser.error('--search needs at least 1 simulation')
+			try:
+				with open(args.search_budgets, encoding='utf-8') as f:
+					budgets = json.load(f)
+			except OSError as exc:
+				parser.error(f'--search budget {args.search!r}: could not read {args.search_budgets}: {exc}')
+			if args.search not in budgets:
+				valid = ', '.join(sorted(budgets))
+				parser.error(f'--search must be "off", "auto", a number of simulations, or a budget ({valid}), not {args.search!r}')
+		else:
+			if args.search < 1:
+				parser.error('--search needs at least 1 simulation')
 	if args.search != 'off' and args.strategy == 'astar':
 		parser.error('--search needs --strategy dqn or hybrid')
 	if args.search_max_sims < 1:
@@ -105,6 +132,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 		parser.error('--search-budget must be in (0, 1]')
 	if args.search_temperature <= 0:
 		parser.error('--search-temperature must be positive')
+	if args.search_leaf_batch is not None and args.search_leaf_batch < 1:
+		parser.error('--search-leaf-batch must be at least 1')
+	if args.search_threads < 1:
+		parser.error('--search-threads must be at least 1')
 	if args.force_no_bot:
 		args.competition_mode = False
 	return args
@@ -113,14 +144,17 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def make_decision_module(args: argparse.Namespace, state: GameState) -> object:
 	if args.strategy in ('dqn', 'hybrid'):
 		from dqn_module import DQNDecisionModule
-		return DQNDecisionModule(state, args.checkpoint, args.debug,
+		return DQNDecisionModule(state, getattr(args, 'checkpoint', None), args.debug,
 		                        hybrid_mode=(args.strategy == 'hybrid'),
 		                        force_no_bot=args.force_no_bot,
 		                        speed=None if getattr(args, 'speed', 'live') == 'live' else args.speed,
 		                        search=None if getattr(args, 'search', 'off') == 'off' else args.search,
 		                        search_max_sims=getattr(args, 'search_max_sims', 512),
 		                        search_budget=getattr(args, 'search_budget', 0.5),
-		                        search_temperature=getattr(args, 'search_temperature', 0.3))
+		                        search_temperature=getattr(args, 'search_temperature', 0.3),
+		                        search_leaf_batch=getattr(args, 'search_leaf_batch', None),
+		                        search_threads=getattr(args, 'search_threads', DEFAULT_SEARCH_THREADS),
+		                        search_budgets=getattr(args, 'search_budgets', None))
 	return DecisionModule(state, args.debug, force_no_bot=args.force_no_bot)
 
 class PacbotClient:

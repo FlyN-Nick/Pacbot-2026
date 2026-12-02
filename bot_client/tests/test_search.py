@@ -50,16 +50,23 @@ class SearchArgumentTests(unittest.TestCase):
 	def parse(self, *argv):
 		return pacbotClient.parse_args(['--strategy', 'dqn', '--checkpoint', 'x.pt', *argv])
 
-	def test_off_by_default(self):
-		self.assertEqual(self.parse().search, 'off')
+	def test_defaults_and_off(self):
+		self.assertEqual(pacbotClient.parse_args([]).search, 'off')
+		self.assertEqual(self.parse().search, 'mac-graph-b8')
+		self.assertEqual(self.parse('--search', 'off').search, 'off')
+		self.assertEqual(self.parse().search_threads, 4)
+		self.assertIsNone(self.parse().search_leaf_batch)
 
-	def test_auto_and_numbers(self):
+	def test_auto_budgets_and_numbers(self):
 		self.assertEqual(self.parse('--search', 'auto').search, 'auto')
 		self.assertEqual(self.parse('--search', '128').search, 128)
+		self.assertEqual(self.parse('--search', 'mac-graph-serial').search, 'mac-graph-serial')
+		self.assertEqual(self.parse('--search-leaf-batch', '8', '--search-threads', '2').search_leaf_batch, 8)
 
 	def test_rejects_bad_values(self):
 		for argv in (['--search', '0'], ['--search', 'many'], ['--search-budget', '0'],
-		             ['--search-budget', '1.5'], ['--search-max-sims', '0'], ['--search-temperature', '0']):
+		             ['--search-budget', '1.5'], ['--search-max-sims', '0'], ['--search-temperature', '0'],
+		             ['--search-leaf-batch', '0'], ['--search-threads', '0']):
 			with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
 				self.parse(*argv)
 
@@ -227,6 +234,51 @@ class PlannerTests(unittest.TestCase):
 		state, _ = self.bot_state()
 		with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
 			self.dqn.DQNDecisionModule(state, str(path), search=8)
+
+	def test_leaf_batch_1_matches_default_and_batched_runs(self):
+		env, ticks = next(random_game_states())
+		raw = bytes(env.game_state_bytes())
+		p_default = self.planner(sims=16)
+		p_b1 = self.planner(sims=16, leaf_batch=1)
+		self.assertEqual(p_default.plan(raw, ticks), p_b1.plan(raw, ticks))
+		self.assertEqual(p_b1.last_leaf_batch, 1)
+
+		p_b8 = self.planner(sims=24, leaf_batch=8)
+		self.assertTrue(env.action_mask()[p_b8.plan(raw, ticks)])
+		self.assertEqual(p_b8.last_leaf_batch, 8)
+
+		p_w16 = self.planner(sims=64, leaf_batch='waves:16')
+		self.assertTrue(env.action_mask()[p_w16.plan(raw, ticks)])
+		self.assertEqual(p_w16.last_leaf_batch, 4)
+
+	def test_named_budget_and_graph_default_model(self):
+		sims_by_speed, batch = self.sp.load_budget('mac-graph-b8')
+		self.assertEqual(batch, 8)
+		self.assertEqual(sims_by_speed[4], 94)
+		self.assertEqual(sims_by_speed[8], 241)
+		self.assertEqual(sims_by_speed[14], 462)
+		planner = self.planner(sims_by_speed=sims_by_speed, leaf_batch=batch)
+		self.assertEqual(planner.sims_for(4), 94)
+		self.assertEqual(planner.sims_for(8.2), 241)
+		self.assertEqual(planner.sims_for(2), 94)
+		self.assertEqual(planner.sims_for(20), 512)
+
+		prev_threads = self.torch.get_num_threads()
+		try:
+			state, env = self.bot_state()
+			with contextlib.redirect_stdout(io.StringIO()):
+				bot = self.dqn.DQNDecisionModule(state, speed=8, search='mac-graph-b8')
+			self.assertTrue(bot.alphazero)
+			self.assertEqual(bot.planner.leaf_batch, 8)
+			self.assertEqual(bot.planner.sims_for(8), 241)
+			if bot.device.type == 'cpu':
+				self.assertEqual(self.torch.get_num_threads(), 4)
+			direction = bot.get_direction()
+			self.assertTrue(env.action_mask()[self.dqn._ACTION_TO_DIR.index(direction)])
+			self.assertEqual(bot.planner.last_sims, 241)
+			self.assertEqual(bot.planner.last_leaf_batch, 8)
+		finally:
+			self.torch.set_num_threads(prev_threads)
 
 
 if __name__ == '__main__':

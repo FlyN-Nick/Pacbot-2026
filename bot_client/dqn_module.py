@@ -45,6 +45,10 @@ SUPER_PELLET_COLS = frozenset({1, 26})
 # (curc-pacbot-rl src/utils.py step_env_once).
 SUPER_PELLET_MODEL_PATH = (Path(__file__).resolve().parent.parent / 'curc-pacbot-rl'
                            / 'src' / 'checkpoints_known' / 'superpelletmode.safetensors')
+DEFAULT_CHECKPOINT_PATH = (Path(__file__).resolve().parent.parent / 'curc-pacbot-rl'
+                           / 'src' / 'best_checkpoints' / 'exp20-az-graph-fresh' / 'model-latest.ckpt.pt')
+DEFAULT_SEARCH = 'mac-graph-b8'
+DEFAULT_SEARCH_THREADS = 4
 
 
 def _is_super_pellet(row: int, col: int) -> bool:
@@ -185,21 +189,27 @@ class DQNDecisionModule:
     Drop-in replacement for DecisionModule — exposes the same decisionLoop().
     '''
 
-    def __init__(self, state: GameState, checkpoint_path: str, log: bool = False,
+    def __init__(self, state: GameState, checkpoint_path: str | None = None, log: bool = False,
                  hybrid_mode: bool = False, force_no_bot: bool = False,
                  speed: float | None = None, search: int | str | None = None,
                  search_max_sims: int = 512, search_budget: float = 0.5,
-                 search_temperature: float = 0.3) -> None:
+                 search_temperature: float = 0.3,
+                 search_leaf_batch: int | str | None = None,
+                 search_threads: int | None = DEFAULT_SEARCH_THREADS,
+                 search_budgets: str | None = None) -> None:
         '''
         `speed` fixes Pacman's speed (game ticks per move) that the network is told; by default
         it is measured during the game (live_speed, which the client feeds every server
         broadcast), clamped to the speeds the checkpoint was trained at.
 
         `search` plays every move with the Gumbel search (searchPlanner) instead of the
-        network's best move: a number of simulations per move, or "auto" to scale them to the
-        time a move takes at Pacman's speed (`search_budget` of it, at most `search_max_sims`).
+        network's best move: a number of simulations per move, a named budget from
+        `search_budgets` (e.g. "mac-graph-b8"), or "auto" to scale them to the time a move
+        takes at Pacman's speed (`search_budget` of it, at most `search_max_sims`).
         A DQN drives the search through its Q values over `search_temperature`.
         '''
+        if checkpoint_path is None:
+            checkpoint_path = str(DEFAULT_CHECKPOINT_PATH)
         self.state = state
         self.log = log
         self.hybrid_mode = hybrid_mode
@@ -212,6 +222,10 @@ class DQNDecisionModule:
             else 'cuda' if torch.cuda.is_available()
             else 'cpu'
         )
+        if search is not None and self.device.type == 'cpu' and search_threads is not None:
+            if search_threads < 1:
+                raise ValueError('search_threads must be at least 1')
+            torch.set_num_threads(search_threads)
         self._using_astar: bool = False
         self._load_model(checkpoint_path)
         self.fixed_speed = speed
@@ -226,7 +240,8 @@ class DQNDecisionModule:
 
         self.planner = None
         if search is not None:
-            self._make_planner(search, search_max_sims, search_budget, search_temperature)
+            self._make_planner(search, search_max_sims, search_budget, search_temperature,
+                               leaf_batch=search_leaf_batch, budgets_path=search_budgets)
 
         if hybrid_mode:
             from decisionModule import DecisionModule
@@ -256,10 +271,10 @@ class DQNDecisionModule:
         model_class = _model_class(model_name)
         # AlphaZero checkpoints (curc-pacbot-rl train_alphazero.py): a policy and a value
         # instead of Q values; without search the bot plays the policy's most likely move
-        self.alphazero = issubclass(model_class, _dqn_models.PVNetV2)
+        self.alphazero = _rl_models.is_policy_value(model_class)
         self.q_net = model_class(OBS_SHAPE, NUM_ACTIONS).to(self.device)
         self.q_net.load_state_dict(loaded['state_dict'])
-        self.q_net.eval()
+        self.q_net = self.q_net.to(memory_format=torch.channels_last).eval()
         if self.alphazero and not self.single_model:
             raise ValueError(f'{checkpoint_path}: AlphaZero checkpoints are single-model')
         print(f'[DQN] Loaded {model_name} (iter={loaded.get("iter_num", loaded.get("moves", "?"))}, '
@@ -275,7 +290,8 @@ class DQNDecisionModule:
         print(f'[DQN] Loaded super pellet model {path.name} on {self.device}')
 
     def _make_planner(self, search: int | str, max_sims: int, budget: float,
-                      temperature: float) -> None:
+                      temperature: float, leaf_batch: int | str | None = None,
+                      budgets_path: str | None = None) -> None:
         if not self.single_model:
             raise ValueError('Search needs a single-model checkpoint (trained with --single-model)')
         if self.ghost_next_obs:
@@ -286,18 +302,36 @@ class DQNDecisionModule:
             evaluator = searchPlanner.PolicyValueEvaluator(self.q_net, self.device)
         else:
             evaluator = searchPlanner.QNetworkEvaluator(self.q_net, self.device, temperature)
-        sims = None if search == 'auto' else int(search)
+        sims = None
+        sims_by_speed = None
+        budget_leaf_batch: int | str = 1
+        if search == 'auto':
+            pass
+        elif isinstance(search, int) or (isinstance(search, str) and search.isdigit()):
+            sims = int(search)
+        else:
+            sims_by_speed, budget_leaf_batch = searchPlanner.load_budget(search, budgets_path)
+        effective_batch = budget_leaf_batch if leaf_batch is None else leaf_batch
         self.planner = searchPlanner.SearchPlanner(
             evaluator, searchPlanner.search_settings(self.config, self.alphazero), self.env_version,
-            sims=sims, max_sims=max_sims, budget=budget)
+            sims=sims, max_sims=max_sims, budget=budget,
+            sims_by_speed=sims_by_speed, leaf_batch=effective_batch)
         per_sim = self.planner.warm_up()
-        if sims is None:
+        threads = torch.get_num_threads() if self.device.type == 'cpu' else None
+        thread_note = f', {threads} threads' if threads is not None else ''
+        batch_note = f', leaf batch {effective_batch}' if effective_batch != 1 else ''
+        if sims_by_speed is not None:
+            print(f'[DQN] Search: budget {search} ({self.planner.sims_for(4)} simulations per move at speed 4, '
+                  f'{self.planner.sims_for(8)} at 8 and {self.planner.sims_for(14)} at 14'
+                  f'{batch_note}{thread_note}; ~{per_sim * self.planner.sims_for(8) * 1000:.0f} ms at speed 8)')
+        elif sims is None:
             print(f'[DQN] Search: {per_sim * 1000:.2f} ms per simulation, so '
                   f'{self.planner.sims_for(4)} simulations per move at speed 4, '
                   f'{self.planner.sims_for(8)} at 8 and {self.planner.sims_for(14)} at 14 '
-                  f'({budget:.0%} of each move\'s time, at most {max_sims})')
+                  f'({budget:.0%} of each move\'s time, at most {max_sims}{batch_note}{thread_note})')
         else:
-            print(f'[DQN] Search: {sims} simulations per move ({per_sim * sims * 1000:.0f} ms)')
+            print(f'[DQN] Search: {sims} simulations per move ({per_sim * sims * 1000:.0f} ms'
+                  f'{batch_note}{thread_note})')
 
     def _q_action(self, net: torch.nn.Module, obs: np.ndarray, mask: list[bool]) -> int:
         obs_t = torch.from_numpy(obs).unsqueeze(0).to(self.device)
@@ -364,7 +398,8 @@ class DQNDecisionModule:
         '''Plays the move the search picks from these server bytes'''
         action = self.planner.plan(state_bytes, speed)
         if self.log:
-            print(f'[DQN] Search: {self.planner.last_sims} simulations in '
+            batch = f' (batch {self.planner.last_leaf_batch})' if self.planner.last_leaf_batch > 1 else ''
+            print(f'[DQN] Search: {self.planner.last_sims} simulations{batch} in '
                   f'{self.planner.last_seconds * 1000:.0f} ms')
         return _ACTION_TO_DIR[action]
 

@@ -18,13 +18,19 @@ Needs pacbot_rs (built from Rust source): uv sync --extra search
 
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from time import perf_counter
 
 import numpy as np
 import torch
 
 import pacbot_rs
+
+DEFAULT_BUDGETS_PATH = (
+    Path(__file__).resolve().parent.parent / 'curc-pacbot-rl' / 'src' / 'best_checkpoints' / 'budgets.json'
+)
 
 # Game ticks per second (the server's GameFPS)
 GAME_TICKS_PER_SECOND = 24
@@ -70,30 +76,77 @@ class PolicyValueEvaluator:
 def search_settings(config: dict, alphazero: bool) -> dict:
     '''The checkpoint's units (discount, reward scale) and search constants, as the evaluations use.'''
     if alphazero:
-        return {'discount': config['discount'], 'reward_scale': config['reward_scale'],
-                'c_visit': config['c_visit'], 'c_scale': config['c_scale']}
+        settings = {'discount': config['discount'], 'reward_scale': config['reward_scale'],
+                    'c_visit': config['c_visit'], 'c_scale': config['c_scale']}
+        if config.get('search') == 'puct':
+            settings['puct'] = True
+            for key in ('c_puct', 'c_puct_base'):
+                if config.get(key) is not None:
+                    settings[key] = float(config[key])
+        return settings
     # A DQN: its own discount and reward scale, AlphaZero's default search constants
     return {'discount': config.get('discount_factor', 0.99), 'reward_scale': config.get('reward_scale', 0.02)}
+
+
+def leaf_batch_for(sims: int, rule: int | str | None, default: int = 1) -> int:
+    '''
+    Simulations per network call for a search of `sims` simulations: an integer (capped at
+    `sims`), "waves:W" (`sims // W` clamped to [1, 16]), or None (`default`).
+    '''
+    if rule is None:
+        rule = default
+    if isinstance(rule, str) and rule.startswith('waves:'):
+        waves = int(rule.split(':', 1)[1])
+        if waves < 1:
+            raise ValueError(f'leaf batch rule {rule!r}: waves must be at least 1')
+        return max(1, min(16, sims // waves))
+    batch = int(rule)
+    if batch < 1:
+        raise ValueError(f'leaf batch rule {rule!r}: must be at least 1')
+    return min(batch, max(1, sims))
+
+
+def load_budget(name: str, path: str | Path | None = None) -> tuple[dict[int, int], int | str]:
+    '''Load a named per-speed simulation budget and leaf-batch rule from budgets.json.'''
+    budgets_path = Path(path) if path is not None else DEFAULT_BUDGETS_PATH
+    with open(budgets_path, encoding='utf-8') as f:
+        budgets = json.load(f)
+    if name not in budgets:
+        raise ValueError(f'Unknown search budget {name!r} in {budgets_path}')
+    entry = budgets[name]
+    sims_by_speed = {int(s): int(n) for s, n in entry['sims'].items()}
+    if not sims_by_speed:
+        raise ValueError(f'Budget {name!r} in {budgets_path} has no speeds')
+    return sims_by_speed, entry.get('leaf_batch', 1)
 
 
 class SearchPlanner:
     '''
     Picks moves by searching from the server's game state bytes. `sims` fixes the simulations
-    per move; None scales them to Pacman's speed (see the module docstring).
+    per move, `sims_by_speed` sets them per speed, and None scales them to Pacman's speed.
     '''
 
     def __init__(self, evaluator, settings: dict, env_version: int, ghost_next_obs: bool = False,
                  sims: int | None = None, min_sims: int = 16, max_sims: int = 512,
-                 budget: float = 0.5, seed: int = 0) -> None:
+                 budget: float = 0.5, seed: int = 0,
+                 sims_by_speed: dict[int, int] | None = None,
+                 leaf_batch: int | str = 1) -> None:
         if sims is not None and sims < 1:
             raise ValueError('sims must be at least 1')
         if not 1 <= min_sims <= max_sims:
             raise ValueError('need 1 <= min_sims <= max_sims')
         if not 0 < budget <= 1:
             raise ValueError('budget must be in (0, 1]')
+        if sims_by_speed is not None:
+            sims_by_speed = {int(s): int(n) for s, n in sims_by_speed.items()}
+            if not sims_by_speed or any(n < 1 for n in sims_by_speed.values()):
+                raise ValueError('sims_by_speed must map speeds to positive simulation counts')
+        leaf_batch_for(1, leaf_batch)
         self.evaluator = evaluator
         self.settings = settings
         self.sims = sims
+        self.sims_by_speed = sims_by_speed
+        self.leaf_batch = leaf_batch
         self.min_sims = min_sims
         self.max_sims = max_sims
         self.budget = budget
@@ -108,10 +161,13 @@ class SearchPlanner:
         # Seconds per simulation, measured (an average over recent moves)
         self.seconds_per_sim: float | None = None
         self.last_sims = 0
+        self.last_leaf_batch = 1
         self.last_seconds = 0.0
 
-    def warm_up(self, ticks_per_step: int = 8, sims: int = 32) -> float:
+    def warm_up(self, ticks_per_step: int = 8, sims: int | None = None) -> float:
         '''Searches the start a few times (the first calls are slow) to measure a simulation's time.'''
+        if sims is None:
+            sims = self.sims_for(ticks_per_step) if (self.sims_by_speed is not None or self.sims is not None) else 32
         self._search(self._start, ticks_per_step, sims)
         self.seconds_per_sim = None  # the first call includes one-off setup
         for _ in range(2):
@@ -120,6 +176,9 @@ class SearchPlanner:
 
     def sims_for(self, ticks_per_step: float) -> int:
         '''Simulations for a move at this speed (game ticks per cell).'''
+        if self.sims_by_speed is not None:
+            nearest = min(self.sims_by_speed, key=lambda s: abs(s - ticks_per_step))
+            return self.sims_by_speed[nearest]
         if self.sims is not None:
             return self.sims
         if self.seconds_per_sim is None:
@@ -135,12 +194,13 @@ class SearchPlanner:
         state = bytearray(state_bytes)
         state[LEVEL_BYTE], state[LIVES_BYTE] = self._start_level, self._start_lives
         self.env.set_game_state_bytes(bytes(state), max(1, round(ticks_per_step)))
-        config = pacbot_rs.GumbelConfig(num_simulations=sims, gumbel_scale=0.0, **self.settings)
+        batch = leaf_batch_for(sims, self.leaf_batch)
+        config = pacbot_rs.GumbelConfig(num_simulations=sims, gumbel_scale=0.0, leaf_batch=batch, **self.settings)
         self.seed += 1
         t = perf_counter()
         action = int(pacbot_rs.gumbel_search([self.env], self.evaluator, config, self.obs_config, self.seed)[0][0])
         seconds = perf_counter() - t
         per_sim = seconds / sims
         self.seconds_per_sim = per_sim if self.seconds_per_sim is None else 0.8 * self.seconds_per_sim + 0.2 * per_sim
-        self.last_sims, self.last_seconds = sims, seconds
+        self.last_sims, self.last_leaf_batch, self.last_seconds = sims, batch, seconds
         return action

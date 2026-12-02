@@ -49,13 +49,13 @@ uv sync
 uv run python pacbotClient.py --force_no_bot
 ```
 
-To use a DQN with one of the tracked best checkpoints:
+To use the default AlphaZero model (`exp20-az-graph-fresh`) with the `mac-graph-b8` search budget:
 
 ```sh
 uv python install 3.11
 cd bot_client
-uv sync --extra dqn
-uv run --extra dqn python pacbotClient.py --strategy dqn --checkpoint ../curc-pacbot-rl/src/best_checkpoints/urlriljg/q_net-iter0619000.ckpt.pt --force_no_bot
+uv sync --extra search
+uv run --extra search python pacbotClient.py --strategy dqn --force_no_bot
 ```
 
 ### 3. Start the game visualizer

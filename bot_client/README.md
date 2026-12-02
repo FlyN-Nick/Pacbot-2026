@@ -16,11 +16,18 @@ Run the default A* strategy in simulation mode with the game server running:
 uv run python pacbotClient.py --force_no_bot
 ```
 
-For DQN, install the optional dependencies and provide a checkpoint file explicitly. Checkpoints are not included in this repository:
+For RL play with batched Gumbel search (defaulting to `exp20-az-graph-fresh` and the `mac-graph-b8` per-speed budget, `leaf_batch=8`, 4 CPU threads), build the Rust search package and run:
+
+```sh
+uv sync --extra search
+uv run --extra search python pacbotClient.py --strategy dqn --force_no_bot
+```
+
+Or without search (`--search off`, using `--extra dqn` alone) or with a specific checkpoint:
 
 ```sh
 uv sync --extra dqn
-uv run --extra dqn python pacbotClient.py --strategy dqn --checkpoint ../curc-pacbot-rl/src/best_checkpoints/urlriljg/q_net-iter0619000.ckpt.pt --force_no_bot
+uv run --extra dqn python pacbotClient.py --strategy dqn --search off --force_no_bot
 ```
 
 The bot supports Python 3.11 and newer. The current compatibility checks cover Python 3.11–3.14. DQN availability depends on PyTorch wheels for the operating system and architecture; on Intel macOS, the configured PyTorch range supports Python 3.11–3.12.
@@ -33,10 +40,10 @@ Other useful files:
 
   ```sh
   uv sync --extra search
-  uv run --extra search python pacbotClient.py --strategy dqn --checkpoint CHECKPOINT --search auto --force_no_bot
+  uv run --extra search python pacbotClient.py --strategy dqn --force_no_bot
   ```
 
-  `--search auto` scales the simulations per move to the time Pacman takes to move one cell at its (live) speed: half of that time (`--search-budget 0.5`), divided by the time a simulation takes (measured at startup and during the game), up to `--search-max-sims 512`. `--search 128` fixes the number instead. On the fixed-seed evaluation (speeds 4 to 14), the wide DQN (exp7-wide) scored 8,728 on average playing its best move, 10,262 with 128 simulations and 10,660 with 256. It needs a single-model checkpoint: a DQN (it drives the search through its Q values, over `--search-temperature 0.3`) or an AlphaZero checkpoint (`PVNetV2`, `PVNetV2Wide`), which without `--search` plays its policy's most likely move. Lives and level don't change the search: it plays the board as it is, like a training game. With `--debug` it prints each move's simulations and time. On a Mac the search runs on the CPU, not the GPU (MPS): Apple's GPU slows down while idle between moves, so in a game a simulation took about 3 ms on an M2 Max's GPU and 1.2 ms on its CPU. Startup measures searches back to back, which is faster than a game allows, so `--search auto` starts a little high and settles within a few moves. `tests/test_search.py` checks that a state loaded from the server's bytes plays out exactly like the original.
+  With `--strategy dqn` or `hybrid`, `--checkpoint` defaults to `../curc-pacbot-rl/src/best_checkpoints/exp20-az-graph-fresh/model-latest.ckpt.pt` and `--search` defaults to `mac-graph-b8` from `../curc-pacbot-rl/src/best_checkpoints/budgets.json` (94 simulations at speed 4 up to 462 at speed 14, `leaf_batch=8`, 4 CPU threads via `--search-threads 4`). `--search auto` instead scales simulations to `--search-budget 0.5` of a move's time up to `--search-max-sims 512`, `--search 128` fixes the count, and `--search off` plays the network directly; `--search-leaf-batch` overrides simulations per network call (1 when not set by a budget). On a Mac the search runs on the CPU, not the GPU (MPS): Apple's GPU slows down while idle between moves. `tests/test_search.py` checks that a state loaded from the server's bytes plays out exactly like the original.
 - `speedLogger.py`: measures how many game ticks Pacman takes to move one cell, to match the RL training speeds (4 to 14 ticks per move; the bot's simulation mode moves every 8) to the physical robot. Record a game, then summarize one or more recordings:
 
   ```sh
