@@ -5,23 +5,25 @@ import pacbotClient
 
 
 class CheckpointArgumentTests(unittest.TestCase):
-    def test_dqn_requires_checkpoint(self):
-        with patch("sys.stderr") as stderr:
-            with self.assertRaises(SystemExit) as raised:
-                pacbotClient.parse_args(["--strategy", "dqn"])
-        self.assertEqual(raised.exception.code, 2)
-        self.assertIn("--checkpoint", "".join(call.args[0] for call in stderr.write.call_args_list))
+    def test_dqn_defaults_to_exp20_and_mac_budget(self):
+        args = pacbotClient.parse_args(["--strategy", "dqn"])
+        self.assertEqual(args.checkpoint, pacbotClient.DEFAULT_CHECKPOINT)
+        self.assertEqual(args.search, pacbotClient.DEFAULT_DQN_SEARCH)
 
     def test_astar_does_not_require_checkpoint(self):
         args = pacbotClient.parse_args(["--strategy", "astar"])
         self.assertIsNone(args.checkpoint)
+        self.assertEqual(args.search, "off")
 
-    def test_hybrid_requires_checkpoint(self):
-        with patch("sys.stderr") as stderr:
-            with self.assertRaises(SystemExit) as raised:
-                pacbotClient.parse_args(["--strategy", "hybrid"])
-        self.assertEqual(raised.exception.code, 2)
-        self.assertIn("--checkpoint", "".join(call.args[0] for call in stderr.write.call_args_list))
+    def test_hybrid_defaults_to_exp20_and_mac_budget(self):
+        args = pacbotClient.parse_args(["--strategy", "hybrid"])
+        self.assertEqual(args.checkpoint, pacbotClient.DEFAULT_CHECKPOINT)
+        self.assertEqual(args.search, pacbotClient.DEFAULT_DQN_SEARCH)
+
+    def test_explicit_checkpoint_and_search_override_defaults(self):
+        args = pacbotClient.parse_args(["--strategy", "dqn", "--checkpoint", "custom.pt", "--search", "off"])
+        self.assertEqual(args.checkpoint, "custom.pt")
+        self.assertEqual(args.search, "off")
 
 
 if __name__ == "__main__":
