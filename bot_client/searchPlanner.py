@@ -131,13 +131,19 @@ class SearchPlanner:
     '''
     Picks moves by searching from the server's game state bytes. `sims` fixes the simulations
     per move, `sims_by_speed` sets them per speed, and None scales them to Pacman's speed.
+
+    `latency` (game ticks, 0 by default) is how late the robot is expected to carry out a move:
+    the search's simulated moves each wait a random 0 to `latency` ticks while the ghosts move on
+    (PacmanGym.latency_max), so it plans for moves that land late. 0 searches as before, exactly.
+    In scoring, a search that expected the delay scored ~2.9k higher than one that didn't with
+    the robot 0-2 ticks late, and ~3.8k higher at 0-8 ticks (exp20, mac-graph-b8, full games).
     '''
 
     def __init__(self, evaluator, settings: dict, env_version: int, ghost_next_obs: bool = False,
                  sims: int | None = None, min_sims: int = 16, max_sims: int = 512,
                  budget: float = 0.5, seed: int = 0,
                  sims_by_speed: dict[int, int] | None = None,
-                 leaf_batch: int | str = 1) -> None:
+                 leaf_batch: int | str = 1, latency: int = 0) -> None:
         if sims is not None and sims < 1:
             raise ValueError('sims must be at least 1')
         if not 1 <= min_sims <= max_sims:
@@ -149,6 +155,8 @@ class SearchPlanner:
             if not sims_by_speed or any(n < 1 for n in sims_by_speed.values()):
                 raise ValueError('sims_by_speed must map speeds to positive simulation counts')
         leaf_batch_for(1, leaf_batch)
+        if latency < 0:
+            raise ValueError('latency must be at least 0')
         self.evaluator = evaluator
         self.settings = settings
         self.sims = sims
@@ -163,6 +171,9 @@ class SearchPlanner:
         self.env.env_version = env_version
         self.env.ghost_next_obs = ghost_next_obs
         self.env.full_game = True
+        self.latency = latency
+        if latency:  # (kept as the state loads each move; 0, the default, leaves the game untouched)
+            self.env.latency_max = latency
         self._start = bytes(self.env.game_state_bytes())
         # Seconds per simulation, measured (an average over recent moves)
         self.seconds_per_sim: float | None = None

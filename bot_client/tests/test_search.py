@@ -56,17 +56,20 @@ class SearchArgumentTests(unittest.TestCase):
 		self.assertEqual(self.parse('--search', 'off').search, 'off')
 		self.assertEqual(self.parse().search_threads, 4)
 		self.assertIsNone(self.parse().search_leaf_batch)
+		self.assertEqual(self.parse().search_latency, 0)
 
 	def test_auto_budgets_and_numbers(self):
 		self.assertEqual(self.parse('--search', 'auto').search, 'auto')
 		self.assertEqual(self.parse('--search', '128').search, 128)
 		self.assertEqual(self.parse('--search', 'mac-graph-serial').search, 'mac-graph-serial')
 		self.assertEqual(self.parse('--search-leaf-batch', '8', '--search-threads', '2').search_leaf_batch, 8)
+		self.assertEqual(self.parse('--search-latency', '4').search_latency, 4)
 
 	def test_rejects_bad_values(self):
 		for argv in (['--search', '0'], ['--search', 'many'], ['--search-budget', '0'],
 		             ['--search-budget', '1.5'], ['--search-max-sims', '0'], ['--search-temperature', '0'],
-		             ['--search-leaf-batch', '0'], ['--search-threads', '0']):
+		             ['--search-leaf-batch', '0'], ['--search-threads', '0'], ['--search-latency', '-1'],
+		             ['--search', 'off', '--search-latency', '4']):
 			with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
 				self.parse(*argv)
 
@@ -283,6 +286,27 @@ class PlannerTests(unittest.TestCase):
 		p_w16 = self.planner(sims=64, leaf_batch='waves:16')
 		self.assertTrue(env.action_mask()[p_w16.plan(raw, ticks)])
 		self.assertEqual(p_w16.last_leaf_batch, 4)
+
+	def test_latency_0_matches_default_and_latency_is_searched(self):
+		states = [(bytes(env.game_state_bytes()), ticks) for env, ticks in random_game_states(games=8, seed=3)]
+		default, zero = self.planner(sims=16), self.planner(sims=16, latency=0)
+		self.assertEqual([default.plan(*s) for s in states], [zero.plan(*s) for s in states])
+		self.assertEqual(zero.env.latency_max, 0)
+		late = self.planner(sims=16, latency=8)
+		moves = []
+		for raw, ticks in states:
+			moves.append(late.plan(raw, ticks))
+			self.assertEqual(late.env.latency_max, 8)  # kept as each state loads
+		self.assertNotEqual(moves, [default.plan(*s) for s in states])  # the search sees it
+		# As a search of the same state with latency_max set by hand
+		env = pacbot_rs.PacmanGym(pacbot_rs.PacmanGymConfiguration({}))
+		env.env_version, env.full_game, env.latency_max = 2, True, 8
+		env.set_game_state_bytes(states[0][0], states[0][1])
+		config = pacbot_rs.GumbelConfig(num_simulations=16, gumbel_scale=0.0, leaf_batch=1, discount=0.99, reward_scale=0.02)
+		fresh = self.planner(sims=16, latency=8)
+		self.assertEqual(fresh.plan(*states[0]), int(pacbot_rs.gumbel_search([env], fresh.evaluator, config, fresh.obs_config, 1)[0][0]))
+		with self.assertRaises(ValueError):
+			self.planner(sims=16, latency=-1)
 
 	def test_named_budget_and_graph_default_model(self):
 		sims_by_speed, batch = self.sp.load_budget('mac-graph-b8')
