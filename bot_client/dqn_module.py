@@ -196,7 +196,8 @@ class DQNDecisionModule:
                  search_temperature: float = 0.3,
                  search_leaf_batch: int | str | None = None,
                  search_threads: int | None = DEFAULT_SEARCH_THREADS,
-                 search_budgets: str | None = None) -> None:
+                 search_budgets: str | None = None,
+                 search_latency: int = 0) -> None:
         '''
         `speed` fixes Pacman's speed (game ticks per move) that the network is told; by default
         it is measured during the game (live_speed, which the client feeds every server
@@ -207,6 +208,8 @@ class DQNDecisionModule:
         `search_budgets` (e.g. "mac-graph-b8"), or "auto" to scale them to the time a move
         takes at Pacman's speed (`search_budget` of it, at most `search_max_sims`).
         A DQN drives the search through its Q values over `search_temperature`.
+        `search_latency` (game ticks, default 0) is how late the search expects the robot to
+        carry out each move (searchPlanner.SearchPlanner's `latency`).
         '''
         if checkpoint_path is None:
             checkpoint_path = str(DEFAULT_CHECKPOINT_PATH)
@@ -241,7 +244,8 @@ class DQNDecisionModule:
         self.planner = None
         if search is not None:
             self._make_planner(search, search_max_sims, search_budget, search_temperature,
-                               leaf_batch=search_leaf_batch, budgets_path=search_budgets)
+                               leaf_batch=search_leaf_batch, budgets_path=search_budgets,
+                               latency=search_latency)
 
         if hybrid_mode:
             from decisionModule import DecisionModule
@@ -292,7 +296,7 @@ class DQNDecisionModule:
 
     def _make_planner(self, search: int | str, max_sims: int, budget: float,
                       temperature: float, leaf_batch: int | str | None = None,
-                      budgets_path: str | None = None) -> None:
+                      budgets_path: str | None = None, latency: int = 0) -> None:
         if not self.single_model:
             raise ValueError('Search needs a single-model checkpoint (trained with --single-model)')
         if self.ghost_next_obs:
@@ -316,11 +320,13 @@ class DQNDecisionModule:
         self.planner = searchPlanner.SearchPlanner(
             evaluator, searchPlanner.search_settings(self.config, self.alphazero), self.env_version,
             sims=sims, max_sims=max_sims, budget=budget,
-            sims_by_speed=sims_by_speed, leaf_batch=effective_batch)
+            sims_by_speed=sims_by_speed, leaf_batch=effective_batch, latency=latency)
         per_sim = self.planner.warm_up()
         threads = torch.get_num_threads() if self.device.type == 'cpu' else None
         thread_note = f', {threads} threads' if threads is not None else ''
         batch_note = f', leaf batch {effective_batch}' if effective_batch != 1 else ''
+        if latency:
+            batch_note += f', expecting moves up to {latency} ticks late'
         if sims_by_speed is not None:
             print(f'[DQN] Search: budget {search} ({self.planner.sims_for(4)} simulations per move at speed 4, '
                   f'{self.planner.sims_for(8)} at 8 and {self.planner.sims_for(14)} at 14'
