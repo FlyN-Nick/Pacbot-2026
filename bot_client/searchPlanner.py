@@ -135,6 +135,7 @@ class SearchPlanner:
     `latency` (game ticks, 0 by default) is how late the robot is expected to carry out a move:
     the search's simulated moves each wait a random 0 to `latency` ticks while the ghosts move on
     (PacmanGym.latency_max), so it plans for moves that land late. 0 searches as before, exactly.
+    `plan(..., latency=N)` changes it for that move and those after (a live estimate).
     In scoring, a search that expected the delay scored ~2.9k higher than one that didn't with
     the robot 0-2 ticks late, and ~3.8k higher at 0-8 ticks (exp20, mac-graph-b8, full games).
     '''
@@ -203,8 +204,13 @@ class SearchPlanner:
         seconds = self.budget * ticks_per_step / GAME_TICKS_PER_SECOND
         return max(self.min_sims, min(self.max_sims, math.floor(seconds / self.seconds_per_sim)))
 
-    def plan(self, state_bytes: bytes, ticks_per_step: float) -> int:
+    def plan(self, state_bytes: bytes, ticks_per_step: float, latency: int | None = None) -> int:
         '''The action (0 stay, 1 down, 2 up, 3 left, 4 right) to play in this server state.'''
+        if latency is not None and latency != self.latency:
+            if latency < 0:
+                raise ValueError('latency must be at least 0')
+            self.latency = latency
+            self.env.latency_max = latency
         return self._search(state_bytes, ticks_per_step, self.sims_for(ticks_per_step))
 
     def _search(self, state_bytes: bytes, ticks_per_step: float, sims: int) -> int:

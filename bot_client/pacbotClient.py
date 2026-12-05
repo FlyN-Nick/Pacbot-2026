@@ -92,9 +92,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	                    help='With --search: simulations per network call (default: budget\'s rule, or 1)')
 	parser.add_argument('--search-threads', type=int, default=DEFAULT_SEARCH_THREADS,
 	                    help=f'With --search on CPU: PyTorch threads (default {DEFAULT_SEARCH_THREADS})')
-	parser.add_argument('--search-latency', type=int, default=0, metavar='TICKS',
+	parser.add_argument('--search-latency', default='0', metavar='TICKS',
 	                    help='With --search: how late the robot carries out a move, in game ticks (1 tick is '
-	                    'about 42 ms); the search plans for moves landing a random 0 to TICKS late (default 0: on time)')
+	                    'about 42 ms); the search plans for moves landing a random 0 to TICKS late (default 0: on time). '
+	                    '"live" measures it during the game, from the spread of Pacman\'s move times (needs --speed live)')
 	parser.add_argument('--search-budgets', type=str, default=DEFAULT_BUDGETS,
 	                    help='JSON file of named per-speed simulation budgets')
 	args = parser.parse_args(argv)
@@ -139,8 +140,15 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 		parser.error('--search-leaf-batch must be at least 1')
 	if args.search_threads < 1:
 		parser.error('--search-threads must be at least 1')
-	if args.search_latency < 0:
-		parser.error('--search-latency must be at least 0')
+	if args.search_latency != 'live':
+		try:
+			args.search_latency = int(args.search_latency)
+		except ValueError:
+			parser.error(f'--search-latency must be a number of game ticks or "live", not {args.search_latency!r}')
+		if args.search_latency < 0:
+			parser.error('--search-latency must be at least 0')
+	elif args.speed != 'live':
+		parser.error('--search-latency live needs --speed live (it measures the speed without the delay)')
 	if args.search_latency and args.search == 'off':
 		parser.error('--search-latency needs --search')
 	if args.force_no_bot:

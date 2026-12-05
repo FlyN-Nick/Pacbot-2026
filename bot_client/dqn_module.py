@@ -197,7 +197,7 @@ class DQNDecisionModule:
                  search_leaf_batch: int | str | None = None,
                  search_threads: int | None = DEFAULT_SEARCH_THREADS,
                  search_budgets: str | None = None,
-                 search_latency: int = 0) -> None:
+                 search_latency: int | str = 0) -> None:
         '''
         `speed` fixes Pacman's speed (game ticks per move) that the network is told; by default
         it is measured during the game (live_speed, which the client feeds every server
@@ -209,7 +209,10 @@ class DQNDecisionModule:
         takes at Pacman's speed (`search_budget` of it, at most `search_max_sims`).
         A DQN drives the search through its Q values over `search_temperature`.
         `search_latency` (game ticks, default 0) is how late the search expects the robot to
-        carry out each move (searchPlanner.SearchPlanner's `latency`).
+        carry out each move (searchPlanner.SearchPlanner's `latency`). "live" measures it during
+        the game instead (speedLogger.LiveTiming, from the same broadcasts as the speed): the
+        search then expects the measured delay, and the network is told the speed without it,
+        as the scoring's games and searches have them.
         '''
         if checkpoint_path is None:
             checkpoint_path = str(DEFAULT_CHECKPOINT_PATH)
@@ -233,10 +236,19 @@ class DQNDecisionModule:
         self._load_model(checkpoint_path)
         self.fixed_speed = speed
         self.live_speed = None
-        if speed is None:
+        self.live_latency = search_latency == 'live'
+        if self.live_latency and (speed is not None or search is None):
+            raise ValueError('search_latency "live" needs the search and the live speed (speed=None)')
+        if not self.live_latency and not (isinstance(search_latency, int) and search_latency >= 0):
+            raise ValueError(f'search_latency must be a number of ticks (at least 0) or "live", not {search_latency!r}')
+        if self.live_latency:
+            from speedLogger import LiveTiming
+            self.live_speed = LiveTiming(default=TICKS_PER_STEP, low=4, high=self.max_speed)
+        elif speed is None:
             from speedLogger import LiveSpeed
             self.live_speed = LiveSpeed(default=TICKS_PER_STEP, low=4, high=self.max_speed)
         self._reported_speed: float | None = None
+        self._reported_latency: int | None = None
         self.super_q_net = None
         if not self.single_model:
             self._load_super_pellet_model(SUPER_PELLET_MODEL_PATH)
@@ -245,7 +257,7 @@ class DQNDecisionModule:
         if search is not None:
             self._make_planner(search, search_max_sims, search_budget, search_temperature,
                                leaf_batch=search_leaf_batch, budgets_path=search_budgets,
-                               latency=search_latency)
+                               latency=0 if self.live_latency else search_latency)
 
         if hybrid_mode:
             from decisionModule import DecisionModule
@@ -390,30 +402,48 @@ class DQNDecisionModule:
         '''Pacman's speed to tell the network: fixed, or the live estimate'''
         if self.fixed_speed is not None:
             return self.fixed_speed
-        speed = self.live_speed.ticks_per_move
+        if self.live_latency and self.live_speed.timing_measured:
+            speed = self.live_speed.base_ticks  # the delay is the search's (search_latency)
+        else:
+            speed = self.live_speed.ticks_per_move
         if self.log and speed != self._reported_speed:
             source = 'measured' if self.live_speed.measured else 'assumed until a few moves are measured'
+            if self.live_latency and self.live_speed.timing_measured:
+                source = 'measured, without the delay'
             print(f'[DQN] Speed: {speed:g} game ticks per cell ({source})')
         self._reported_speed = speed
         return speed
+
+    def search_latency(self) -> int | None:
+        '''With live latency, the delay the search expects now (0 until enough moves are measured)'''
+        if not self.live_latency:
+            return None
+        latency = self.live_speed.latency
+        if self.log and latency != self._reported_latency:
+            moves = len(self.live_speed.history)
+            note = (f'measured over the last {moves} moves' if self.live_speed.timing_measured
+                    else f'0 until {self.live_speed.timing_min_moves} moves are measured')
+            print(f'[DQN] Robot delay: moves up to {latency} game ticks late ({note})')
+        self._reported_latency = latency
+        return latency
 
     def get_direction(self) -> Directions:
         choice = self._choose()
         return self._search(*choice) if isinstance(choice, tuple) else choice
 
-    def _search(self, state_bytes: bytes, speed: float) -> Directions:
+    def _search(self, state_bytes: bytes, speed: float, latency: int | None = None) -> Directions:
         '''Plays the move the search picks from these server bytes'''
-        action = self.planner.plan(state_bytes, speed)
+        action = self.planner.plan(state_bytes, speed, latency=latency)
         if self.log:
             batch = f' (batch {self.planner.last_leaf_batch})' if self.planner.last_leaf_batch > 1 else ''
             print(f'[DQN] Search: {self.planner.last_sims} simulations{batch} in '
                   f'{self.planner.last_seconds * 1000:.0f} ms')
         return _ACTION_TO_DIR[action]
 
-    def _choose(self) -> Directions | tuple[bytes, float]:
+    def _choose(self) -> Directions | tuple[bytes, float, int | None]:
         '''
-        The move to play, or, when the move is the search's, the (server bytes, speed) to search
-        from: the decision loop runs the search in a worker thread.
+        The move to play, or, when the move is the search's, the (server bytes, speed, live
+        latency or None) to search from: the decision loop runs the search in a worker thread.
         '''
         any_frightened = self._any_ghost_frightened()
         stay_in_astar = self._using_astar and self._astar_targeting_nearby_super_pellet()
@@ -437,7 +467,7 @@ class DQNDecisionModule:
         speed = self.ticks_per_step()
         if self.planner is not None:
             # The state as the server sent it (it stays locked while the search runs)
-            return self.state.serialize(), speed
+            return self.state.serialize(), speed, self.search_latency()
         # Same split as training (utils.step_env_once): a single-model checkpoint
         # plays every state with the full observation; otherwise the trained
         # model only plays purgatory, with super pellets hidden and off limits,
