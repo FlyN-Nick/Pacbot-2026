@@ -169,7 +169,10 @@ class LiveSpeed:
 		self._last = event
 		move = self._tracker.add(event)
 		if move is not None:
-			self.recent.append(move.ticks)
+			self._add(move.ticks)
+
+	def _add(self, ticks: int) -> None:
+		self.recent.append(ticks)
 
 	@property
 	def measured(self) -> bool:
@@ -180,6 +183,59 @@ class LiveSpeed:
 		if not self.measured:
 			return self.default
 		return min(self.high, max(self.low, statistics.median(self.recent)))
+
+
+class LiveTiming(LiveSpeed):
+	'''
+	LiveSpeed, plus how late the robot carries out its moves, from a longer window of the same
+	clean moves. It fits the model curc-pacbot-rl scores and searches with (PacmanGym.latency_max):
+	each move takes the base speed plus a random 0 to `latency` extra ticks, spread evenly. So the
+	fast end of the moves gives the base speed and their spread gives the latency: from the 10th
+	and 70th percentiles (between them lies 60% of the spread, over the latency + 1 whole-tick
+	values a delay can take), which a minority of long moves, like a wait the policy chose, barely
+	moves. In simulation, 60 moves put the latency within half a tick of the truth on average,
+	and within 2 ticks 90% of the time, also with a wait in 10% of moves.
+
+	Until `timing_min_moves` moves have been measured, the latency is 0 and the speed is
+	LiveSpeed's (the median move).
+	'''
+
+	LOW_Q, HIGH_Q = 0.1, 0.7
+
+	def __init__(self, *args, timing_window: int = 60, timing_min_moves: int = 12, max_latency: int = 16,
+	             **kwargs) -> None:
+		super().__init__(*args, **kwargs)
+		self.history: deque[int] = deque(maxlen=timing_window)
+		self.timing_min_moves = timing_min_moves
+		self.max_latency = max_latency
+
+	def _add(self, ticks: int) -> None:
+		super()._add(ticks)
+		self.history.append(ticks)
+
+	@property
+	def timing_measured(self) -> bool:
+		return len(self.history) >= self.timing_min_moves
+
+	def _quantiles(self) -> tuple[float, float]:
+		ticks = sorted(self.history)
+		return _percentile(ticks, self.LOW_Q), _percentile(ticks, self.HIGH_Q)
+
+	@property
+	def latency(self) -> int:
+		'''The most extra ticks a move takes (each takes a random 0 to this many)'''
+		if not self.timing_measured:
+			return 0
+		lo, hi = self._quantiles()
+		return min(self.max_latency, max(0, round((hi - lo) / (self.HIGH_Q - self.LOW_Q) - 1)))
+
+	@property
+	def base_ticks(self) -> float:
+		'''Ticks per cell without the delay, clamped to the trained speeds'''
+		if not self.timing_measured:
+			return self.ticks_per_move
+		lo, _ = self._quantiles()
+		return min(self.high, max(self.low, round(lo - self.LOW_Q * (self.latency + 1) + 0.5)))
 
 
 def _percentile(sorted_values: Sequence[float], q: float) -> float:

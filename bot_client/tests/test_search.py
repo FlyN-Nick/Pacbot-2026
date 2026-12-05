@@ -220,7 +220,7 @@ class PlannerTests(unittest.TestCase):
 				bot = self.dqn.DQNDecisionModule(state, str(path), speed=8, search=8)
 				self.assertIsNotNone(bot.planner)
 				# The decision loop gets the search's input, to run the search off the event loop
-				self.assertEqual(bot._choose(), (state.serialize(), 8))
+				self.assertEqual(bot._choose(), (state.serialize(), 8, None))  # (None: no live latency)
 				direction = bot.get_direction()
 				self.assertIn(direction, self.dqn._ACTION_TO_DIR)
 				self.assertTrue(env.action_mask()[self.dqn._ACTION_TO_DIR.index(direction)])
