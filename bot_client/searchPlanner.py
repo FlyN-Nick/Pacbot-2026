@@ -215,6 +215,9 @@ class SearchPlanner:
 
     def _search(self, state_bytes: bytes, ticks_per_step: float, sims: int) -> int:
         self.env.set_game_state_bytes(bytes(state_bytes), max(1, round(ticks_per_step)))
+        if self.env.is_done():  # no lives left: the server can send a state or two before it pauses
+            self.last_sims, self.last_leaf_batch, self.last_seconds = 0, 1, 0.0
+            return 0
         batch = leaf_batch_for(sims, self.leaf_batch)
         config = pacbot_rs.GumbelConfig(num_simulations=sims, gumbel_scale=0.0, leaf_batch=batch, **self.settings)
         self.seed += 1

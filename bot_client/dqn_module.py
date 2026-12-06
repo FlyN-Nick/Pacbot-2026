@@ -518,7 +518,7 @@ class DQNDecisionModule:
                 last_move = time()
                 last_ticks = self.state.currTicks
 
-            if self.state.gameMode == GameModes.PAUSED:
+            if self.state.gameMode == GameModes.PAUSED or self.state.isGameOver():
                 continue
 
             if len(self.state.writeServerBuf):

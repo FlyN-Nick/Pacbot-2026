@@ -164,6 +164,15 @@ class PlannerTests(unittest.TestCase):
 		self.assertEqual(planner.env.lives(), 2)
 		self.assertFalse(planner.env.is_done())  # a single-life game would have ended
 
+	def test_a_game_with_no_lives_left_stays_without_searching(self):
+		# The server can broadcast the last life's loss before it pauses
+		planner = self.planner(sims=4)
+		env, ticks = next(random_game_states())
+		state = bytearray(env.game_state_bytes())
+		state[self.sp.LIVES_BYTE] = 0
+		self.assertEqual(planner.plan(bytes(state), ticks), 0)
+		self.assertEqual(planner.last_sims, 0)
+
 	def test_alphazero_runs_search_as_they_trained(self):
 		base = {'discount': 0.99, 'reward_scale': 0.02, 'c_visit': 50.0, 'c_scale': 0.1}
 		self.assertEqual(self.sp.search_settings(base, True), base)  # Gumbel
