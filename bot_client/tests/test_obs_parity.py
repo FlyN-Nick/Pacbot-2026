@@ -103,6 +103,25 @@ class ObsParityTests(unittest.TestCase):
 					break
 		self.assertGreater(checked, 500)
 
+	def test_the_lag_channel_matches(self):
+		# A checkpoint trained with --latency_obs: an 18th channel, the game's latency_max over
+		# the ghosts' update period (PacmanGymConfiguration obs_latency)
+		C = pacbot_rs.PacmanGymConfiguration
+		with_latency = C({'obs_latency': True})
+		rng = random.Random(1)
+		for game in range(3):
+			env = pacbot_rs.PacmanGym(C({'random_start': True}))
+			for step in range(120):
+				env.latency_max = (game * 3 + step) % 9
+				state = GameState()
+				state.update(env.game_state_bytes())
+				np.testing.assert_allclose(
+					dqn_module.build_obs(state, ignore_super_pellets=False, latency=env.latency_max),
+					env.obs_numpy(with_latency), rtol=1e-6, atol=0, err_msg=f'game {game} step {step}')
+				moves = [a for a, ok in enumerate(env.action_mask()) if ok]
+				if env.step(rng.choice(moves))[1]:
+					break
+
 	def _edited_env(self, edit) -> 'pacbot_rs.PacmanGym':
 		env = pacbot_rs.PacmanGym(pacbot_rs.PacmanGymConfiguration({}))
 		state = bytearray(env.game_state_bytes())
