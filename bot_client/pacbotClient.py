@@ -62,10 +62,13 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	parser.add_argument('--games', type=int, default=-1, help='Number of games to run, -1 for infinite')
 	parser.add_argument('--delay', type=int, default=0, help='Delay between games in milliseconds')
 	parser.add_argument('--output', type=str, default='', help='Output file for scores')
-	parser.add_argument('--strategy', choices=['astar', 'dqn', 'hybrid'], default='astar',
-	                    help='Decision strategy: astar, dqn, or hybrid (default: astar)')
+	parser.add_argument('--strategy', choices=['astar', 'rl', 'hybrid', 'dqn'], default='astar',
+	                    metavar='{astar,rl,hybrid}',
+	                    help='Decision strategy (default: astar): astar; rl, a trained checkpoint of any kind '
+	                    '(AlphaZero, PPO or DQN) with its search; or hybrid, the checkpoint with A* taking over near '
+	                    'ghosts or while they are frightened. "dqn" is the old name for rl')
 	parser.add_argument('--checkpoint', type=str, default=None,
-	                    help='Path to checkpoint .pt file (default for dqn/hybrid: exp20-az-graph-fresh)')
+	                    help='Path to checkpoint .pt file (default for rl/hybrid: exp20-az-graph-fresh)')
 	parser.add_argument('--competition_mode', action=argparse.BooleanOptionalAction, default=True,
 	                    help='Suppress sending location updates to the game server (for physical competition use)')
 	parser.add_argument('--force_no_bot', action='store_true',
@@ -80,7 +83,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	parser.add_argument('--search', default=None,
 	                    help='DQN/AlphaZero: play every move with the Gumbel search through the Rust game '
 	                    '(needs --extra search): "off" (default for astar), a named budget in '
-	                    '--search-budgets (default "mac-graph-b8" for dqn/hybrid), a number of '
+	                    '--search-budgets (default "mac-graph-b8" for rl/hybrid), a number of '
 	                    'simulations per move, or "auto" to scale them to Pacman\'s speed')
 	parser.add_argument('--search-max-sims', type=int, default=512,
 	                    help='With --search auto: the most simulations per move (default 512)')
@@ -99,7 +102,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	parser.add_argument('--search-budgets', type=str, default=DEFAULT_BUDGETS,
 	                    help='JSON file of named per-speed simulation budgets')
 	args = parser.parse_args(argv)
-	if args.strategy in ('dqn', 'hybrid'):
+	if args.strategy == 'dqn':  # its old name, from when the checkpoints were DQNs
+		args.strategy = 'rl'
+	if args.strategy in ('rl', 'hybrid'):
 		if args.checkpoint is None:
 			args.checkpoint = DEFAULT_CHECKPOINT
 		if args.search is None:
@@ -129,7 +134,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 			if args.search < 1:
 				parser.error('--search needs at least 1 simulation')
 	if args.search != 'off' and args.strategy == 'astar':
-		parser.error('--search needs --strategy dqn or hybrid')
+		parser.error('--search needs --strategy rl or hybrid')
 	if args.search_max_sims < 1:
 		parser.error('--search-max-sims must be at least 1')
 	if not 0 < args.search_budget <= 1:
@@ -157,7 +162,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def make_decision_module(args: argparse.Namespace, state: GameState) -> object:
-	if args.strategy in ('dqn', 'hybrid'):
+	if args.strategy in ('rl', 'dqn', 'hybrid'):
 		from dqn_module import DQNDecisionModule
 		return DQNDecisionModule(state, getattr(args, 'checkpoint', None), args.debug,
 		                        hybrid_mode=(args.strategy == 'hybrid'),

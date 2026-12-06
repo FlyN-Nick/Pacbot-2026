@@ -118,7 +118,7 @@ class FromTheRustGameTests(unittest.TestCase):
 
 class LatencyArgumentTests(unittest.TestCase):
 	def parse(self, *argv):
-		return pacbotClient.parse_args(['--strategy', 'dqn', '--checkpoint', 'x.pt', *argv])
+		return pacbotClient.parse_args(['--strategy', 'rl', '--checkpoint', 'x.pt', *argv])
 
 	def test_numbers_or_live(self):
 		self.assertEqual(self.parse().search_latency, 0)

@@ -43,14 +43,14 @@ assert low_level.s is None
         self.assertIs(result, fake_decision)
         ctor.assert_called_once()
 
-    def test_dqn_uses_installed_model_package(self):
+    def test_rl_uses_installed_model_package(self):
         import pacbotClient
 
         sentinel = object()
         constructor = Mock(return_value=sentinel)
         dqn_module = SimpleNamespace(DQNDecisionModule=constructor)
         args = SimpleNamespace(
-            strategy="dqn", checkpoint="/tmp/model.ckpt", debug=False,
+            strategy="rl", checkpoint="/tmp/model.ckpt", debug=False,
             force_no_bot=False,
         )
         with patch.dict(sys.modules, {"dqn_module": dqn_module}):

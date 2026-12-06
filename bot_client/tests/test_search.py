@@ -48,7 +48,7 @@ def random_game_states(games: int = 6, max_moves: int = 400, seed: int = 0):
 class SearchArgumentTests(unittest.TestCase):
 
 	def parse(self, *argv):
-		return pacbotClient.parse_args(['--strategy', 'dqn', '--checkpoint', 'x.pt', *argv])
+		return pacbotClient.parse_args(['--strategy', 'rl', '--checkpoint', 'x.pt', *argv])
 
 	def test_defaults_and_off(self):
 		self.assertEqual(pacbotClient.parse_args([]).search, 'off')

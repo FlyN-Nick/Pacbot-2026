@@ -55,7 +55,7 @@ To use the default AlphaZero model (`exp20-az-graph-fresh`) with the `mac-graph-
 uv python install 3.11
 cd bot_client
 uv sync --extra search
-uv run --extra search python pacbotClient.py --strategy dqn --force_no_bot
+uv run --extra search python pacbotClient.py --strategy rl --force_no_bot
 ```
 
 ### 3. Start the game visualizer
