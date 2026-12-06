@@ -235,6 +235,39 @@ class PlannerTests(unittest.TestCase):
 				self.assertTrue(env.action_mask()[self.dqn._ACTION_TO_DIR.index(direction)])
 				self.assertEqual(bot.planner.last_sims, 8)
 
+	def test_checkpoints_with_the_lag_channel_are_told_the_delay(self):
+		# Trained with curc-pacbot-rl --latency_obs: an 18-channel network, its 18th channel the
+		# delay the bot expects (the fixed --search-latency or the live estimate)
+		import pacbot_rl_models
+		import numpy as np
+		net = pacbot_rl_models.MazeGraphPVNet(self.torch.Size([18, 28, 31]), self.dqn.NUM_ACTIONS)
+		path = Path(self.tmp.name) / 'graph-az-latency.ckpt.pt'
+		self.torch.save({'state_dict': net.state_dict(), 'env_version': 2, 'single_model': True, 'latency_obs': True,
+		                 'config': {'model': 'MazeGraphPVNet', 'discount': 0.99, 'reward_scale': 0.02,
+		                            'c_visit': 50.0, 'c_scale': 0.1, 'latency_obs': True}}, path)
+		seen = []
+		with contextlib.redirect_stdout(io.StringIO()):
+			state, env = self.bot_state()
+			bot = self.dqn.DQNDecisionModule(state, str(path), speed=8, search=8, search_latency=6)
+			self.assertTrue(bot.latency_obs)
+			evaluate = bot.planner.evaluator
+			bot.planner.evaluator = lambda obs, legal: (seen.append(obs[:, 17].copy()), evaluate(obs, legal))[1]
+			direction = bot.get_direction()
+			self.assertTrue(env.action_mask()[self.dqn._ACTION_TO_DIR.index(direction)])
+			self.assertTrue(seen and all(o.shape[1:] == (28, 31) for o in seen))
+			self.assertTrue(all(np.allclose(o, 6 / state.updatePeriod) for o in seen))  # every searched state
+			# Without search the network is told it too
+			alone = self.dqn.DQNDecisionModule(state, str(path), speed=8, search_latency=6)
+			self.assertIn(alone.get_direction(), self.dqn._ACTION_TO_DIR)
+			self.assertEqual(alone.latency(), 6)
+			obs = self.dqn.build_obs(state, ignore_super_pellets=False, ticks_per_step=8, latency=alone.latency())
+			self.assertEqual(obs.shape, (18, 28, 31))
+		# Other checkpoints: the 17 channels, as before
+		with contextlib.redirect_stdout(io.StringIO()):
+			plain = self.dqn.DQNDecisionModule(state, str(self.az_path), speed=8, search=8, search_latency=6)
+		self.assertFalse(plain.latency_obs)
+		self.assertEqual(plain.planner.env.obs_numpy(plain.planner.obs_config).shape, (17, 28, 31))
+
 	def test_graph_alphazero_checkpoints_play_through_the_search(self):
 		import pacbot_rl_models
 		net = pacbot_rl_models.MazeGraphPVNet(self.dqn.OBS_SHAPE, self.dqn.NUM_ACTIONS)

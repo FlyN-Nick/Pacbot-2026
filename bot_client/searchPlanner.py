@@ -144,7 +144,7 @@ class SearchPlanner:
                  sims: int | None = None, min_sims: int = 16, max_sims: int = 512,
                  budget: float = 0.5, seed: int = 0,
                  sims_by_speed: dict[int, int] | None = None,
-                 leaf_batch: int | str = 1, latency: int = 0) -> None:
+                 leaf_batch: int | str = 1, latency: int = 0, latency_obs: bool = False) -> None:
         if sims is not None and sims < 1:
             raise ValueError('sims must be at least 1')
         if not 1 <= min_sims <= max_sims:
@@ -167,8 +167,14 @@ class SearchPlanner:
         self.max_sims = max_sims
         self.budget = budget
         self.seed = seed
-        self.obs_config = pacbot_rs.PacmanGymConfiguration({})  # single model: the full observation
+        # Single model: the full observation; for a network trained with the lag channel, with
+        # the 18th channel, the delay this game expects (latency)
+        self.obs_config = pacbot_rs.PacmanGymConfiguration({'obs_latency': True} if latency_obs else {})
         self.env = pacbot_rs.PacmanGym(self.obs_config)
+        if latency_obs and self.env.obs_numpy(self.obs_config).shape[0] != 18:
+            # (an older build ignores the setting it doesn't know)
+            raise RuntimeError('this pacbot_rs build predates obs_latency: rebuild it with '
+                               'uv sync --extra search --reinstall-package pacbot-rs')
         self.env.env_version = env_version
         self.env.ghost_next_obs = ghost_next_obs
         self.env.full_game = True

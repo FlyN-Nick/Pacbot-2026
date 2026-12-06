@@ -56,14 +56,16 @@ def _is_super_pellet(row: int, col: int) -> bool:
 
 
 def build_obs(g: GameState, ignore_super_pellets: bool,
-              ticks_per_step: float = TICKS_PER_STEP) -> np.ndarray:
+              ticks_per_step: float = TICKS_PER_STEP, latency: float | None = None) -> np.ndarray:
     '''
     Observation matching PacmanGym::obs in curc-pacbot-rl/pacbot_rs/src/env.rs,
     shape (17, 28, 31) indexed (channel, col, 30 - row).
     `ignore_super_pellets` mirrors PacmanGymConfiguration.obs_ignore_super_pellets.
     `ticks_per_step` is Pacman's speed, in game ticks per move (channel 15).
+    `latency`, for a checkpoint trained with the lag channel (PacmanGymConfiguration
+    obs_latency), adds an 18th channel: how late the robot carries out moves, in game ticks.
     '''
-    obs = np.zeros((17, 28, 31), dtype=np.float32)
+    obs = np.zeros((17 if latency is None else 18, 28, 31), dtype=np.float32)
     last_pellet = g.numPellets() == 1
 
     # Channels 0 (walls) and 1 (rewards)
@@ -117,6 +119,10 @@ def build_obs(g: GameState, ignore_super_pellets: bool,
             for col in SUPER_PELLET_COLS:
                 if g.pelletAt(row, col):
                     obs[16, col, 30 - row] = 1.0
+
+    # Channel 17 (obs_latency): the robot's delay relative to ghost updates, as channel 15
+    if latency is not None:
+        obs[17, :, :] = latency / g.updatePeriod
 
     return obs
 
@@ -237,6 +243,7 @@ class DQNDecisionModule:
         self.fixed_speed = speed
         self.live_speed = None
         self.live_latency = search_latency == 'live'
+        self.fixed_latency = 0 if self.live_latency else search_latency
         if self.live_latency and (speed is not None or search is None):
             raise ValueError('search_latency "live" needs the search and the live speed (speed=None)')
         if not self.live_latency and not (isinstance(search_latency, int) and search_latency >= 0):
@@ -284,12 +291,16 @@ class DQNDecisionModule:
         # The slowest speed it was trained at (most game ticks per move)
         self.max_speed = int(self.config.get('max_speed', DEFAULT_MAX_SPEED))
         self.ghost_next_obs = bool(loaded.get('ghost_next_obs', False))
+        # Trained with the lag channel (curc-pacbot-rl --latency_obs, utils.checkpoint_latency_obs):
+        # the network is also told how late the robot carries out moves (latency())
+        self.latency_obs = bool(loaded.get('latency_obs', self.config.get('latency_obs', False)))
         model_class = _model_class(model_name)
         # AlphaZero and PPO checkpoints (curc-pacbot-rl train_alphazero.py, train_ppo.py): a
         # policy and a value instead of Q values (models.is_policy_value); without search the bot
         # plays the policy's most likely move
         self.alphazero = _rl_models.is_policy_value(model_class)
-        self.q_net = model_class(OBS_SHAPE, NUM_ACTIONS).to(self.device)
+        obs_shape = torch.Size([18, *OBS_SHAPE[1:]]) if self.latency_obs else OBS_SHAPE
+        self.q_net = model_class(obs_shape, NUM_ACTIONS).to(self.device)
         self.q_net.load_state_dict(loaded['state_dict'])
         self.q_net = self.q_net.to(memory_format=torch.channels_last).eval()
         if self.alphazero and not self.single_model:
@@ -332,7 +343,8 @@ class DQNDecisionModule:
         self.planner = searchPlanner.SearchPlanner(
             evaluator, searchPlanner.search_settings(self.config, self.alphazero), self.env_version,
             sims=sims, max_sims=max_sims, budget=budget,
-            sims_by_speed=sims_by_speed, leaf_batch=effective_batch, latency=latency)
+            sims_by_speed=sims_by_speed, leaf_batch=effective_batch, latency=latency,
+            latency_obs=self.latency_obs)
         per_sim = self.planner.warm_up()
         threads = torch.get_num_threads() if self.device.type == 'cpu' else None
         thread_note = f', {threads} threads' if threads is not None else ''
@@ -427,6 +439,10 @@ class DQNDecisionModule:
         self._reported_latency = latency
         return latency
 
+    def latency(self) -> int:
+        '''How late the robot carries out moves, in game ticks: the live estimate or the fixed setting'''
+        return self.live_speed.latency if self.live_latency else self.fixed_latency
+
     def get_direction(self) -> Directions:
         choice = self._choose()
         return self._search(*choice) if isinstance(choice, tuple) else choice
@@ -473,7 +489,9 @@ class DQNDecisionModule:
         # model only plays purgatory, with super pellets hidden and off limits,
         # and the fixed super pellet model plays the rest.
         if self.single_model:
-            action = self._q_action(self.q_net, build_obs(self.state, ignore_super_pellets=False, ticks_per_step=speed),
+            latency = self.latency() if self.latency_obs else None
+            action = self._q_action(self.q_net, build_obs(self.state, ignore_super_pellets=False, ticks_per_step=speed,
+                                                          latency=latency),
                                     action_mask(self.state))
         elif is_purgatory(self.state, self.env_version):
             action = self._q_action(self.q_net, build_obs(self.state, ignore_super_pellets=True, ticks_per_step=speed),
