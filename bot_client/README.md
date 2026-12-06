@@ -2,13 +2,15 @@
 
 This folder contains sample Python code for a high-level Pacbot client. Teams can adapt the navigation algorithm and robot communication to their needs.
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.11 or newer. Install a supported interpreter with `uv python install 3.11` (or another supported Python version). From the repository root, initialize the RL model submodule (also needed after pulling into an existing clone):
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.11 or newer. Install a supported interpreter with `uv python install 3.11` (or another supported Python version). From the repository root, run the one-time setup if you haven't yet (see the main README): it checks out the RL model submodule and keeps it at the commit this repository records whenever you pull or switch branches.
 
 ```sh
-git submodule update --init --recursive
+sh scripts/setup.sh
 cd bot_client
 uv sync
 ```
+
+`uv sync` and `uv run` rebuild the Rust search package (`--extra search`) by themselves when its source changes.
 
 Run the default A* strategy in simulation mode with the game server running:
 
