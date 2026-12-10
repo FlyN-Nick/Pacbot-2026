@@ -242,6 +242,9 @@ class DecisionModule:
 					unstuck_triggered = True
 					if not self.force_no_bot:
 						await unstuck(self.state, stuck_pos)
+						# unstuck() last sent the robot its own direction (x after the whole
+						# wiggle, or the one it moved away on), so send the next choice again
+						last_direction = None
 			else:
 				stuck_pos = None
 				stuck_start = None
