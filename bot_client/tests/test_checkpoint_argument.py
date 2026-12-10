@@ -1,4 +1,7 @@
+import contextlib
+import io
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import pacbotClient
@@ -24,6 +27,22 @@ class CheckpointArgumentTests(unittest.TestCase):
         args = pacbotClient.parse_args(["--strategy", "hybrid"])
         self.assertEqual(args.checkpoint, pacbotClient.DEFAULT_CHECKPOINT)
         self.assertEqual(args.search, pacbotClient.DEFAULT_DQN_SEARCH)
+
+    def test_model_names_a_best_checkpoint(self):
+        for name, folder in (("exp20", "exp20-az-graph-fresh"), ("exp25", "exp25-az-graph-ft-lat8")):
+            with self.subTest(model=name):
+                args = pacbotClient.parse_args(["--strategy", "rl", "--model", name])
+                self.assertEqual(Path(args.checkpoint).parent.name, folder)
+                self.assertTrue(Path(args.checkpoint).is_file(), args.checkpoint)
+                self.assertEqual(args.search, pacbotClient.DEFAULT_DQN_SEARCH)
+        self.assertEqual(pacbotClient.MODELS["exp20"], pacbotClient.DEFAULT_CHECKPOINT)
+        self.assertIsNone(pacbotClient.parse_args(["--strategy", "rl"]).model)
+
+    def test_model_conflicts(self):
+        for argv in (["--strategy", "rl", "--model", "exp25", "--checkpoint", "x.pt"],
+                     ["--model", "exp25"], ["--strategy", "rl", "--model", "exp99"]):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                pacbotClient.parse_args(argv)
 
     def test_explicit_checkpoint_and_search_override_defaults(self):
         args = pacbotClient.parse_args(["--strategy", "rl", "--checkpoint", "custom.pt", "--search", "off"])

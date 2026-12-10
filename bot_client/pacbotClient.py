@@ -40,7 +40,12 @@ import numpy as np
 from time import time
 
 _RL_BEST_CHECKPOINTS = Path(__file__).resolve().parents[1] / 'curc-pacbot-rl' / 'src' / 'best_checkpoints'
-DEFAULT_CHECKPOINT = str(_RL_BEST_CHECKPOINTS / 'exp20-az-graph-fresh' / 'model-latest.ckpt.pt')
+# --model: the checkpoints in curc-pacbot-rl's best_checkpoints the bot can play by name
+MODELS = {
+	'exp20': str(_RL_BEST_CHECKPOINTS / 'exp20-az-graph-fresh' / 'model-latest.ckpt.pt'),
+	'exp25': str(_RL_BEST_CHECKPOINTS / 'exp25-az-graph-ft-lat8' / 'model-latest.ckpt.pt'),
+}
+DEFAULT_CHECKPOINT = MODELS['exp20']
 DEFAULT_BUDGETS = str(_RL_BEST_CHECKPOINTS / 'budgets.json')
 DEFAULT_DQN_SEARCH = 'mac-graph-b8'
 DEFAULT_SEARCH_THREADS = 4
@@ -69,6 +74,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	                    'ghosts or while they are frightened. "dqn" is the old name for rl')
 	parser.add_argument('--checkpoint', type=str, default=None,
 	                    help='Path to checkpoint .pt file (default for rl/hybrid: exp20-az-graph-fresh)')
+	parser.add_argument('--model', choices=sorted(MODELS), default=None,
+	                    help='With rl/hybrid, instead of --checkpoint: exp20 (the default; best when the robot '
+	                    'moves on time) or exp25 (exp20 fine-tuned with the robot 0-8 ticks late; best when it '
+	                    'lags or stalls, with --search-latency live)')
 	parser.add_argument('--competition_mode', action=argparse.BooleanOptionalAction, default=True,
 	                    help='Suppress sending location updates to the game server (for physical competition use)')
 	parser.add_argument('--force_no_bot', action='store_true',
@@ -104,6 +113,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 	args = parser.parse_args(argv)
 	if args.strategy == 'dqn':  # its old name, from when the checkpoints were DQNs
 		args.strategy = 'rl'
+	if args.model is not None:
+		if args.checkpoint is not None:
+			parser.error('--model and --checkpoint both name the checkpoint: give one')
+		if args.strategy not in ('rl', 'hybrid'):
+			parser.error('--model needs --strategy rl or hybrid')
+		args.checkpoint = MODELS[args.model]
 	if args.strategy in ('rl', 'hybrid'):
 		if args.checkpoint is None:
 			args.checkpoint = DEFAULT_CHECKPOINT

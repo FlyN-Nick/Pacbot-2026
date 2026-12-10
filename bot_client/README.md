@@ -25,6 +25,23 @@ uv sync --extra search
 uv run --extra search python pacbotClient.py --strategy rl --force_no_bot
 ```
 
+If the robot carries out its moves late or stalls now and then, play `exp25` instead, with the search expecting the delay it measures:
+
+```sh
+uv run --extra search python pacbotClient.py --strategy rl --model exp25 --search-latency live
+```
+
+`--model exp20` (the default) and `--model exp25` pick a checkpoint from `../curc-pacbot-rl/src/best_checkpoints` by name; `--checkpoint PATH` still plays any other. `exp25-az-graph-ft-lat8` is exp20 fine-tuned for 80M more moves with the robot 0–8 ticks late (240M moves in all). In full-game scoring (48 seeds at each of 11 speeds, `mac-graph-b8`):
+
+| Robot | exp20 | exp25 |
+|---|---|---|
+| On time | **32,092** | 30,367 |
+| 0–8 ticks late | 10,928 | **14,744** |
+| 0–8 ticks late + 0.5% stalls (1–5 s each) | 8,936 | **12,143** |
+| 0–8 ticks late + 1% stalls | 7,843 | **10,550** |
+
+So keep exp20 for a robot that moves on time, and switch to exp25 once it lags. `python speedLogger.py summarize` gives a test session's lag and stall rate in these same units.
+
 Or without search (`--search off`, using `--extra dqn` alone) or with a specific checkpoint:
 
 ```sh
