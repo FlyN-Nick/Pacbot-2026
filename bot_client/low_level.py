@@ -1,12 +1,17 @@
 from gameState import Directions
 import socket
 import asyncio
+from typing import Callable
 
 # Create the robot socket only when the executable asks to connect. This keeps
 # importing the A* client safe on developer machines without robot hardware.
 s: socket.socket | None = None
 
 connected = False
+
+# Called with each direction character sent to the robot (n, s, e, w, x; unstuck:DIR from
+# unstuck()), as the bot client's --log-speed records them. None: nothing is called.
+on_send: Callable[[str], None] | None = None
 
 def connect(force_no_bot: bool = False):
     global connected, s
@@ -31,7 +36,7 @@ chars = {
     Directions.NONE: 'x'
 }
 
-def send_direction(direction: Directions) -> None:
+def send_direction(direction: Directions, unstuck: bool = False) -> None:
     '''
     Send a movement direction to the low-level motor controller.
     Called only when the desired direction changes.
@@ -43,6 +48,8 @@ def send_direction(direction: Directions) -> None:
     try:
         if s is not None:
             s.sendall(f"{chars[direction]}\n".encode())
+            if on_send is not None:
+                on_send(f"unstuck:{chars[direction]}" if unstuck else chars[direction])
     except socket.error as e:
         print(f"[Low level] Could not send direction to robot socket: {e}")
 
@@ -56,5 +63,5 @@ async def unstuck(state, stuck_pos: tuple) -> None:
         if (state.pacmanLoc.row, state.pacmanLoc.col) != stuck_pos:
             print("[Low level] Pacbot moved, exiting unstuck")
             break
-        send_direction(direction)
+        send_direction(direction, unstuck=True)
         await asyncio.sleep(0.2)

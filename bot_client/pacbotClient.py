@@ -214,8 +214,13 @@ class PacbotClient:
 		# Optional record of how fast Pacman moves (see speedLogger.py)
 		self.speedLogger = None
 		if args.log_speed:
+			import low_level
 			from speedLogger import SpeedLogger
-			self.speedLogger = SpeedLogger(args.log_speed)
+			# With the robot connected, the log also has the directions sent to it, so the
+			# summary can leave out the moves the bot chose to wait in
+			self.speedLogger = SpeedLogger(args.log_speed, commands=low_level.connected)
+			if low_level.connected:
+				low_level.on_send = self.speedLogger.command
 
 	async def run(self) -> None:
 		'''
@@ -264,9 +269,14 @@ class PacbotClient:
 			self.connection.close()
 		self._socketOpen = False
 		if self.speedLogger is not None:
+			import low_level
+			if low_level.on_send == self.speedLogger.command:
+				low_level.on_send = None
 			self.speedLogger.close()
-			from speedLogger import moves, summarize
-			summarize(moves(self.speedLogger.events))
+			from speedLogger import moves, summarize, waits
+			logged = moves(self.speedLogger.events)
+			summarize(logged, wait_flags=waits(logged, self.speedLogger.commands)
+			          if self.speedLogger.commands_logged else None)
 			self.speedLogger = None
 		self.state.setConnectionStatus(False)
 
