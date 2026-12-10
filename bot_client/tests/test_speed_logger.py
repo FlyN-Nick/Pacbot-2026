@@ -163,6 +163,20 @@ class TimingEstimateTests(unittest.TestCase):
                     self.assertAlmostEqual(est.stall_rate, stall, delta=0.25 * stall + 0.003)
                     self.assertTrue(all(STALL_MIN - 1 <= e <= STALL_MAX + 1 for e in est.stalls))
 
+    def test_range_warning_uses_the_speed_without_the_lag(self):
+        def warned(base, latency):
+            ticks = timed_moves(base, latency, 0.0, 300, seed=base)
+            out = io.StringIO()
+            stats = summarize([Move(t, t / 24, False, i) for i, t in enumerate(ticks)], out=out,
+                              wait_flags=[False] * len(ticks))
+            self.assertEqual(stats["base_ticks"], base)
+            self.assertIn(f"base speed (its moves without the lag) is {base}", out.getvalue())
+            return "outside the trained range" in out.getvalue()
+        # Raw move times reach 18 here, past the trained 14, but the speed itself is 10
+        self.assertFalse(warned(10, 8))
+        self.assertTrue(warned(16, 0))
+        self.assertTrue(warned(3, 2))
+
     def test_too_few_moves(self):
         self.assertIsNone(estimate_timing([8] * 11))
 

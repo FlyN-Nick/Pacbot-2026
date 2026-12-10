@@ -410,13 +410,23 @@ def summarize(all_moves: Sequence[Move], out=sys.stdout, wait_flags: Sequence[bo
 	if longer:
 		print(f'  >{cap:3d} {longer} (waiting in place, or very slow moves)', file=out)
 
-	lo, hi = round(pct[10]), round(pct[90])
-	print(f'Training speeds cover {TRAINING_SPEEDS.start}-{TRAINING_SPEEDS.stop - 1} ticks per '
-	      f'move; the robot\'s middle 80% is {lo}-{hi}.', file=out)
-	if hi > TRAINING_SPEEDS.stop - 1 or lo < TRAINING_SPEEDS.start:
-		print('  The robot is outside the trained range for some moves: consider widening '
-		      'random_ticks_per_step in training.', file=out)
 	stats.update(_summarize_timing(all_moves, out, wait_flags, stats.get('ticks_per_second')))
+
+	low, high = TRAINING_SPEEDS.start, TRAINING_SPEEDS.stop - 1
+	if 'base_ticks' in stats:
+		# The speed the network is told is the one without the lag (as --search-latency live
+		# tells it), so that is the one to compare: a lagging robot's slow moves aren't a speed
+		base = stats['base_ticks']
+		print(f'Training speeds cover {low}-{high} ticks per move; the robot\'s base speed (its moves '
+		      f'without the lag) is {base}.', file=out)
+		outside = not low <= base <= high
+	else:
+		lo, hi = round(pct[10]), round(pct[90])
+		print(f'Training speeds cover {low}-{high} ticks per move; the robot\'s middle 80% is {lo}-{hi}.', file=out)
+		outside = hi > high or lo < low
+	if outside:
+		print('  The robot is outside the trained range: consider widening random_ticks_per_step in training.',
+		      file=out)
 	return stats
 
 
