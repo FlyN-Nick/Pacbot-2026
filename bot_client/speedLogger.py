@@ -15,9 +15,18 @@ Each row of the CSV is one change of Pacman's cell, the game mode, lives or leve
 is counted only between two adjacent cells with no pause, death or level change in between.
 The robot may also choose to wait in place, which looks like a slow move, so the summary
 reports the spread (percentiles), not just an average, and splits straight moves from turns.
+When the bot client drives a physical robot, its log also has a `command` column, with a row
+for each direction it sends the robot (n, s, e, w, or x to stop; unstuck:DIR for the unstuck
+routine's), so the summary can leave out the moves the bot chose to wait in.
+
+The summary ends with the robot's timing in the simulator's own units (estimate_timing): how
+late it carries out its moves (the N of PACBOT_LATENCY_MAX and --search-latency, each move
+0 to N ticks late) and how often a move stalls (PACBOT_STALL_PROB, each stall 24 to 120 extra
+ticks), so a test session's numbers can be read against the scorings at those settings.
 '''
 
 import argparse
+import bisect
 import csv
 import json
 import statistics
@@ -32,6 +41,9 @@ from typing import Iterable, Sequence
 from gameState import GameModes, GameState
 
 FIELDS = ['wall_time', 'tick', 'mode', 'row', 'col', 'lives', 'level']
+COMMAND_FIELD = 'command'  # (only in logs made with commands=True)
+STALL_MIN, STALL_MAX = 24, 120  # a stall's extra ticks in curc-pacbot-rl's scoring (PACBOT_STALL_MIN/MAX)
+TIMING_MIN_MOVES = 12  # fewer clean moves than this give no timing estimate (as LiveTiming)
 TICK_MODULUS = 1 << 16  # currTicks is a 2-byte counter
 TRAINING_SPEEDS = range(4, 15)  # curc-pacbot-rl utils.TRAINING_SPEEDS
 _FORMAT = GameState().format  # the server's state layout, as the bot client parses it
@@ -59,24 +71,60 @@ def parse_state(message: bytes, wall_time: float) -> Event:
 	             unpacked[8], unpacked[7])
 
 
-class SpeedLogger:
-	'''Writes an event whenever Pacman's cell, the game mode, lives or level changes'''
+@dataclass(frozen=True)
+class Command:
+	'''A direction the bot sent the robot (n, s, e, w, x to stop; unstuck:DIR from the unstuck routine)'''
+	wall_time: float
+	tick: int  # the game clock's latest broadcast when it was sent
+	direction: str
 
-	def __init__(self, path: str | Path) -> None:
+	@property
+	def unstuck(self) -> bool:
+		return self.direction.startswith('unstuck:')
+
+
+class SpeedLogger:
+	'''
+	Writes an event whenever Pacman's cell, the game mode, lives or level changes. With
+	commands=True, the file has one more column, and command() adds a row for each direction
+	sent to the robot (the state columns repeat the latest broadcast's)
+	'''
+
+	def __init__(self, path: str | Path, commands: bool = False) -> None:
 		self._file = open(path, 'w', newline='', encoding='utf-8')
 		self._writer = csv.writer(self._file)
-		self._writer.writerow(FIELDS)
+		self._commands = commands
+		self._writer.writerow(FIELDS + [COMMAND_FIELD] if commands else FIELDS)
 		self._last: Event | None = None
+		self._latest: Event | None = None  # the latest broadcast, changed or not
 		self.events: list[Event] = []
+		self.commands: list[Command] = []
 
 	def observe(self, message: bytes, wall_time: float | None = None) -> None:
 		event = parse_state(message, time.time() if wall_time is None else wall_time)
+		self._latest = event
 		if self._last is not None and event.key() == self._last.key():
 			return
 		self._last = event
 		self.events.append(event)
-		self._writer.writerow([f'{event.wall_time:.3f}', event.tick, event.mode, event.row,
-		                       event.col, event.lives, event.level])
+		self._write(event, '')
+
+	@property
+	def commands_logged(self) -> bool:
+		return self._commands
+
+	def command(self, direction: str, wall_time: float | None = None) -> None:
+		'''A direction sent to the robot now (only in a log made with commands=True)'''
+		if not self._commands:
+			return
+		latest = self._latest or Event(0.0, 0, 0, 0, 0, 0, 0)
+		wall = time.time() if wall_time is None else wall_time
+		self.commands.append(Command(wall, latest.tick, direction))
+		self._write(Event(wall, *(getattr(latest, k) for k in FIELDS[1:])), direction)
+
+	def _write(self, event: Event, command: str) -> None:
+		row = [f'{event.wall_time:.3f}', event.tick, event.mode, event.row, event.col, event.lives, event.level]
+		self._writer.writerow(row + [command] if self._commands else row)
 		self._file.flush()
 
 	def close(self) -> None:
@@ -86,7 +134,17 @@ class SpeedLogger:
 def read_events(path: str | Path) -> list[Event]:
 	with open(path, newline='', encoding='utf-8') as f:
 		return [Event(float(r['wall_time']), *(int(r[k]) for k in FIELDS[1:]))
-		        for r in csv.DictReader(f)]
+		        for r in csv.DictReader(f) if not r.get(COMMAND_FIELD)]
+
+
+def read_commands(path: str | Path) -> list[Command] | None:
+	'''The directions sent to the robot, or None for a log made without them'''
+	with open(path, newline='', encoding='utf-8') as f:
+		reader = csv.DictReader(f)
+		if COMMAND_FIELD not in (reader.fieldnames or []):
+			return None
+		return [Command(float(r['wall_time']), int(r['tick']), r[COMMAND_FIELD])
+		        for r in reader if r[COMMAND_FIELD]]
 
 
 @dataclass(frozen=True)
@@ -94,6 +152,7 @@ class Move:
 	ticks: int
 	seconds: float
 	turn: bool  # direction differs from the previous counted move
+	start: float = 0.0  # wall time Pacman entered the cell the move leaves
 
 
 class MoveTracker:
@@ -129,7 +188,7 @@ class MoveTracker:
 		if entry is not None and (prev.row, prev.col) == (entry.row, entry.col):
 			span = (curr.tick - entry.tick) % TICK_MODULUS
 			move = Move(span, curr.wall_time - entry.wall_time,
-			            self._last_dir is not None and step != self._last_dir)
+			            self._last_dir is not None and step != self._last_dir, entry.wall_time)
 		self._entry, self._last_dir = curr, step
 		return move
 
@@ -238,6 +297,73 @@ class LiveTiming(LiveSpeed):
 		return min(self.high, max(self.low, round(lo - self.LOW_Q * (self.latency + 1) + 0.5)))
 
 
+def _uniform_quantiles(latency: int) -> tuple[float, float]:
+	'''The 10th and 70th percentiles of a delay drawn evenly from the whole ticks 0 to latency'''
+	ticks = [t for t in range(latency + 1) for _ in range(100)]
+	return _percentile(ticks, LiveTiming.LOW_Q), _percentile(ticks, LiveTiming.HIGH_Q)
+
+
+MAX_FIT_LATENCY = STALL_MIN - 1  # a longer delay would be a stall
+
+@dataclass(frozen=True)
+class TimingEstimate:
+	'''
+	The robot's timing in curc-pacbot-rl's model (PacmanGym latency_max, stall_prob): each move
+	takes the base speed plus a random 0 to `latency` extra ticks, or, with probability
+	stall_rate, a stall of STALL_MIN to STALL_MAX extra ticks instead
+	'''
+	moves: int  # clean moves measured (waits the bot chose left out)
+	base_ticks: int
+	latency: int
+	stalls: tuple[int, ...]  # each stalled move's extra ticks
+	between: int  # moves slower than the latency allows (by over 2 ticks) yet faster than a stall
+
+	@property
+	def stall_rate(self) -> float:
+		return len(self.stalls) / self.moves
+
+
+def estimate_timing(ticks: Sequence[int], stall_min: int = STALL_MIN) -> TimingEstimate | None:
+	'''
+	The timing model fit to the ticks per cell of clean moves, or None for fewer than
+	TIMING_MIN_MOVES. A move taking stall_min or more ticks beyond the base speed is a stall;
+	the latency and base speed are fit to the other moves' 10th and 70th percentiles, as
+	LiveTiming fits them, which a minority of slow moves barely moves.
+	'''
+	if len(ticks) < TIMING_MIN_MOVES:
+		return None
+	ordered = sorted(ticks)
+	# Stalls are rare, so the fast end of all moves is near the base speed to start with
+	threshold = int(_percentile(ordered, LiveTiming.LOW_Q)) + stall_min
+	normal = [t for t in ordered if t < threshold] or ordered
+	lo, hi = _percentile(normal, LiveTiming.LOW_Q), _percentile(normal, LiveTiming.HIGH_Q)
+	# The latency whose whole-tick delays spread the 10th and 70th percentiles as far apart as
+	# the moves' (LiveTiming's formula, for a continuous delay, reads about 1 tick high at 0-8)
+	expected = {n: _uniform_quantiles(n) for n in range(MAX_FIT_LATENCY + 1)}
+	latency = min(expected, key=lambda n: (abs(expected[n][1] - expected[n][0] - (hi - lo)), n))
+	base = round(lo - expected[latency][0])
+	extra = [t - base for t in ordered]
+	return TimingEstimate(len(ordered), base, latency, tuple(e for e in extra if e >= stall_min),
+	                      sum(latency + 2 < e < stall_min for e in extra))
+
+
+def waits(all_moves: Sequence[Move], commands: Sequence[Command]) -> list[bool]:
+	'''
+	Whether each move includes a wait the bot chose: the robot told to stop (x) at the move's
+	start or during it. The unstuck routine's commands don't count (a stuck robot is stalled).
+	'''
+	sent = sorted((c for c in commands if not c.unstuck), key=lambda c: c.wall_time)
+	times = [c.wall_time for c in sent]
+	out = []
+	for move in all_moves:
+		end = move.start + move.seconds
+		i = bisect.bisect_right(times, move.start)
+		before = sent[i - 1].direction if i else None
+		during = (c.direction for c in sent[i:bisect.bisect_left(times, end)])
+		out.append(before == 'x' or 'x' in during)
+	return out
+
+
 def _percentile(sorted_values: Sequence[float], q: float) -> float:
 	if len(sorted_values) == 1:
 		return sorted_values[0]
@@ -247,7 +373,11 @@ def _percentile(sorted_values: Sequence[float], q: float) -> float:
 	return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * (pos - lo)
 
 
-def summarize(all_moves: Sequence[Move], out=sys.stdout) -> dict:
+def summarize(all_moves: Sequence[Move], out=sys.stdout, wait_flags: Sequence[bool] | None = None) -> dict:
+	'''
+	Prints the robot's ticks per cell, then its timing in the simulator's units. wait_flags (from
+	waits(), when the log has the bot's commands) marks the moves to leave out of the timing.
+	'''
 	if not all_moves:
 		print('No clean moves found (was Pacman moving, and the game unpaused?)', file=out)
 		return {}
@@ -286,7 +416,48 @@ def summarize(all_moves: Sequence[Move], out=sys.stdout) -> dict:
 	if hi > TRAINING_SPEEDS.stop - 1 or lo < TRAINING_SPEEDS.start:
 		print('  The robot is outside the trained range for some moves: consider widening '
 		      'random_ticks_per_step in training.', file=out)
+	stats.update(_summarize_timing(all_moves, out, wait_flags, stats.get('ticks_per_second')))
 	return stats
+
+
+def _summarize_timing(all_moves: Sequence[Move], out, wait_flags: Sequence[bool] | None,
+                      fps: float | None) -> dict:
+	print('In the simulator\'s units (curc-pacbot-rl scoring and --search-latency):', file=out)
+	if wait_flags is None:
+		measured = [m.ticks for m in all_moves]
+		print('  (no command log: a wait the bot chose looks like a slow move, and a long one like '
+		      'a stall, so the stall rate is an upper bound; record with the bot client\'s '
+		      '--log-speed while it drives the robot to log its commands)', file=out)
+	else:
+		measured = [m.ticks for m, w in zip(all_moves, wait_flags) if not w]
+		print(f'  {len(all_moves) - len(measured)} of {len(all_moves)} moves left out: the bot '
+		      'told the robot to stop during them', file=out)
+	est = estimate_timing(measured)
+	if est is None:
+		print(f'  Too few moves for a timing estimate (need {TIMING_MIN_MOVES}).', file=out)
+		return {}
+	per_s = fps or 24
+	print(f'  Lag: each move 0-{est.latency} ticks late (pass --search-latency {est.latency}, '
+	      f'PACBOT_LATENCY_MAX={est.latency}), at a base speed of {est.base_ticks} ticks per cell', file=out)
+	n = len(est.stalls)
+	print(f'  Stalls ({STALL_MIN}+ extra ticks): {n} of {est.moves} moves, {est.stall_rate:.2%} '
+	      f'(PACBOT_STALL_PROB={est.stall_rate:.4f}; scored at 0.5%, 1%, 2.5% and 7.5%)', file=out)
+	if n:
+		ordered = sorted(est.stalls)
+		mid = statistics.median(ordered)
+		print(f'    extra ticks: median {mid:g} ({mid / per_s:.1f} s), shortest {ordered[0]}, longest '
+		      f'{ordered[-1]} ({ordered[-1] / per_s:.1f} s); the simulator draws {STALL_MIN}-{STALL_MAX}', file=out)
+		longer = sum(e > STALL_MAX for e in ordered)
+		if longer:
+			print(f'    {longer} longer than the simulator\'s {STALL_MAX} ticks', file=out)
+	if est.between:
+		print(f'  {est.between} moves ({est.between / est.moves:.1%}) fall between the lag and a stall: '
+		      'slow moves the simulator\'s two kinds of delay don\'t have (or waits, without a command log)', file=out)
+	if est.moves < 200:
+		print(f'  Only {est.moves} moves: the stall rate is rough (a few hundred moves give it to within a '
+		      'factor of about 1.5 at 1%).', file=out)
+	return {'base_ticks': est.base_ticks, 'latency': est.latency, 'stall_rate': est.stall_rate,
+	        'stalls': n, 'timed_moves': est.moves, 'between': est.between}
 
 
 def record(url: str, out: str) -> None:
@@ -328,9 +499,16 @@ def main(argv: Sequence[str] | None = None) -> None:
 		record(args.url or _connect_url(), args.out)
 	else:
 		all_moves: list[Move] = []
+		flags: list[bool] | None = []
 		for path in args.files:
-			all_moves += moves(read_events(path))
-		summarize(all_moves)
+			file_moves = moves(read_events(path))
+			commands = read_commands(path)
+			all_moves += file_moves
+			if commands is None:
+				flags = None  # one log without commands: no file's waits can be told apart
+			elif flags is not None:
+				flags += waits(file_moves, commands)
+		summarize(all_moves, wait_flags=flags)
 
 
 if __name__ == '__main__':
