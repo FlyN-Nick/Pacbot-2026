@@ -111,7 +111,7 @@ class RLLoopTests(UnstuckLoopTests, unittest.TestCase):
 
 	def make_module(self, state):
 		module = self.module_under_test.DQNDecisionModule.__new__(self.module_under_test.DQNDecisionModule)
-		module.state, module.force_no_bot, module.log = state, False, False
+		module.state, module.force_no_bot, module.log, module.live_latency = state, False, False, False
 		module._choose = lambda: Directions.RIGHT
 		return module
 

@@ -251,9 +251,13 @@ class LiveTiming(LiveSpeed):
 	each move takes the base speed plus a random 0 to `latency` extra ticks, spread evenly. So the
 	fast end of the moves gives the base speed and their spread gives the latency: from the 10th
 	and 70th percentiles (between them lies 60% of the spread, over the latency + 1 whole-tick
-	values a delay can take), which a minority of long moves, like a wait the policy chose, barely
-	moves. In simulation, 60 moves put the latency within half a tick of the truth on average,
-	and within 2 ticks 90% of the time, also with a wait in 10% of moves.
+	values a delay can take), which a minority of long moves, like a stall, barely moves. In
+	simulation, 60 moves put the latency within half a tick of the truth on average, and within
+	2 ticks 90% of the time.
+
+	A move the bot told Pacman to wait during says nothing about the robot, and enough of them
+	read as delay, so they are left out (as waits() leaves them out of summarize): the bot reports
+	each choice with set_waiting().
 
 	Until `timing_min_moves` moves have been measured, the latency is 0 and the speed is
 	LiveSpeed's (the median move).
@@ -267,10 +271,24 @@ class LiveTiming(LiveSpeed):
 		self.history: deque[int] = deque(maxlen=timing_window)
 		self.timing_min_moves = timing_min_moves
 		self.max_latency = max_latency
+		self._waiting = False  # the bot's last choice was to wait
+		self._waited = False  # ... or one was, since Pacman entered its current cell
+
+	def set_waiting(self, waiting: bool) -> None:
+		'''The bot's choice, each time it makes one: to wait in place, or to move'''
+		self._waiting = waiting
+		self._waited |= waiting
+
+	def observe_event(self, event: Event) -> None:
+		prev = self._last
+		super().observe_event(event)
+		if prev is None or (event.row, event.col) != (prev.row, prev.col):
+			self._waited = self._waiting
 
 	def _add(self, ticks: int) -> None:
 		super()._add(ticks)
-		self.history.append(ticks)
+		if not self._waited:
+			self.history.append(ticks)
 
 	@property
 	def timing_measured(self) -> bool:

@@ -22,7 +22,7 @@ Start the game with START in the game visualizer (`cd web_client && npm run dev`
 uv run python speedLogger.py summarize dryrun.csv
 ```
 
-In simulation, Pacman moves exactly when the bot sends a move, every 8 ticks. So the summary should show a base speed of 7–8, `Lag: each move 0-0 ticks late` (0–1 at most) and no stalls. A game on a Linux PC read base 7, lag 0–1 and no stalls. Some moves fall "between the lag and a stall" here: those are the bot's own waits, because simulation has no command log to leave them out. A larger lag means the search is taking longer than a move's time on this Mac, and the robot would be late for that reason alone. If you see that, run again with `--debug`, which prints each move's simulations and time, and tell whoever runs the training before the event. The log says "no command log" here, because no robot is connected. That is expected.
+In simulation, Pacman moves exactly when the bot sends a move, every 8 ticks. So the summary should show a base speed of 7–8 and `Lag: each move 0-0 ticks late` (0–1 at most). The bot's own waits show up as moves "between the lag and a stall", and the longer ones as stalls, because simulation has no command log to leave them out: 10 minutes on an M2 Max read base 7, lag 0–1 and 1.7% "stalls", all of them waits. A larger lag means the search is taking longer than a move's time on this Mac, and the robot would be late for that reason alone. If you see that, run again with `--debug`, which prints each move's simulations and time, and tell whoever runs the training before the event. The log says "no command log" here, because no robot is connected. That is expected.
 
 ## 2. The robot session
 

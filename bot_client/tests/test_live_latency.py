@@ -6,6 +6,7 @@ expects that delay.
     uv run --extra search --extra dqn python -m unittest tests.test_live_latency
 '''
 
+import asyncio
 import contextlib
 import importlib.util
 import io
@@ -14,11 +15,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pacbotClient  # noqa: E402
-from gameState import GameState  # noqa: E402
+from gameState import Directions, GameModes, GameState  # noqa: E402
 from speedLogger import LiveTiming  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,6 +81,28 @@ class LiveTimingTests(unittest.TestCase):
 		Walker(timing).walk(late_moves(8, 4, 70, seed=5, waits=0.1))
 		self.assertLessEqual(abs(timing.latency - 4), 3)
 
+	def test_leaves_out_moves_the_bot_waited_in(self):
+		timing = LiveTiming(low=4, high=18)
+		walker = Walker(timing)
+		walker.walk([8] * 10)
+		measured = list(timing.history)
+		self.assertEqual(set(measured), {8})
+		# A wait of one choice, then on: only the move it was in is left out
+		walker.walk([1])  # enters the cell
+		timing.set_waiting(True)
+		timing.set_waiting(False)
+		walker.col -= 1
+		walker.walk([23])
+		walker.walk([8, 8])
+		self.assertEqual(set(timing.history), {8})
+		self.assertGreater(len(timing.history), len(measured))
+		# Still told to wait on entering the next cells: they're left out too
+		measured = list(timing.history)
+		timing.set_waiting(True)
+		walker.walk([30, 30])
+		self.assertEqual(list(timing.history), measured)
+		self.assertIn(30, timing.recent)  # (the median speed still counts them)
+
 	def test_follows_a_change_and_is_capped(self):
 		timing = LiveTiming(low=4, high=18, max_latency=16)
 		walker = Walker(timing)
@@ -114,6 +138,40 @@ class FromTheRustGameTests(unittest.TestCase):
 				self.assertTrue(timing.timing_measured)
 				self.assertLessEqual(abs(timing.latency - latency), 2, list(timing.history))
 				self.assertLessEqual(abs(timing.base_ticks - base), 1.5)
+
+
+@unittest.skipUnless(HAVE_SEARCH, 'needs --extra search (pacbot_rs with latency_max)')
+class WaitsInTheRustGameTests(unittest.TestCase):
+	def test_many_waits_dont_read_as_delay(self):
+		'''Waits in about 1 move in 5: the estimate is as good as without them, once it knows of them'''
+		for latency in (0, 2, 4, 8):
+			told, untold = [], []
+			for seed in range(6):
+				for know, errors in ((True, told), (False, untold)):
+					config = pacbot_rs.PacmanGymConfiguration({
+						'random_start': False, 'random_ticks': True,
+						'random_ticks_per_step_min': 8, 'random_ticks_per_step_max': 8})
+					env = pacbot_rs.PacmanGym(config, seed=seed)
+					env.full_game = True
+					env.latency_max = latency
+					timing = LiveTiming(low=4, high=18)
+					rng = random.Random(seed)
+					for _ in range(400):
+						timing.observe(bytes(env.game_state_bytes()), wall_time=0.0)
+						if env.is_done():
+							break
+						legal = [a for a, ok in enumerate(env.action_mask()) if ok and a != 0] or [0]
+						action = 0 if rng.random() < 0.2 else rng.choice(legal)
+						if know:
+							timing.set_waiting(action == 0)
+						env.step(action)
+						if timing.timing_measured:
+							errors.append(timing.latency - latency)
+			with self.subTest(latency=latency):
+				self.assertLess(abs(sum(told) / len(told)), 0.75)
+				self.assertLess(abs(sum(told)) / len(told), abs(sum(untold)) / len(untold) + 0.1)
+				if latency >= 4:
+					self.assertGreater(sum(untold) / len(untold), 1)  # what it fixes
 
 
 class LatencyArgumentTests(unittest.TestCase):
@@ -167,6 +225,27 @@ class LiveLatencyBotTests(unittest.TestCase):
 		self.assertLess(speed, module.live_speed.ticks_per_move)  # the median includes the delay
 		module._search(state_bytes, speed, latency)
 		self.assertEqual(module.planner.env.latency_max, latency)
+
+	def test_the_loop_reports_each_choice(self):
+		module = self.module(search_latency='live')
+		choices = [Directions.RIGHT, Directions.NONE, Directions.NONE, Directions.LEFT]
+		told, left = [], iter(choices)
+
+		async def no_wait(_seconds):
+			return None
+
+		class State(GameState):
+			def isConnected(self):
+				self.writeServerBuf.clear()
+				return len(told) < len(choices)
+
+		module.state = State()
+		module.state.gameMode = GameModes.CHASE
+		module._choose = lambda: next(left)
+		module.live_speed.set_waiting = told.append
+		with patch.object(self.dqn.asyncio, 'sleep', no_wait), patch.object(self.dqn, 'send_direction'):
+			asyncio.run(module.decisionLoop())
+		self.assertEqual(told, [False, True, True, False])
 
 	def test_a_fixed_latency_is_unchanged(self):
 		module = self.module(search_latency=3)

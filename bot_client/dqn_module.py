@@ -559,6 +559,10 @@ class DQNDecisionModule:
 
             self.state.unlock()
 
+            if self.live_latency:
+                # A wait the bot chose isn't the robot being late
+                self.live_speed.set_waiting(direction == Directions.NONE)
+
             if direction != Directions.NONE:
                 if pacman_pos != stuck_pos:
                     unstuck_triggered = False
