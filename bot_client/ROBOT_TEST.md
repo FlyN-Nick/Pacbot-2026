@@ -64,11 +64,13 @@ Training speeds cover 4-14 ticks per move; the robot's base speed (its moves wit
 
 ## 4. Which model
 
-Full games, 48 seeds at each of 11 speeds (528 games per cell), search budget `mac-graph-b8`, with the search expecting the delay (as `--search-latency live` does). The best in each row is in bold:
+Full games, 48 seeds at each of 11 speeds (528 games per cell), search budget `mac-graph-b8`, with the search expecting the delay (as `--search-latency live` does). The best in each row is in bold, except at 0–2 ticks late, where the two are within noise:
 
 | Robot | exp25 | exp22 | exp20 |
 |---|---|---|---|
 | On time | 30,367 | | **32,092** |
+| 0–2 ticks late | 24,838 | | 25,249 |
+| 0–4 ticks late | **21,745** | | 18,893 |
 | 0–8 ticks late | **14,744** | 14,730 | 10,928 |
 | 0–8 ticks late + 0.5% stalls | 12,143 | **12,182** | 8,936 |
 | 0–8 ticks late + 1% stalls | 10,550 | **10,634** | 7,843 |
@@ -77,9 +79,11 @@ Full games, 48 seeds at each of 11 speeds (528 games per cell), search budget `m
 
 - **exp25 and exp22 are tied.** exp25 is exp20 fine-tuned with the robot 0–8 ticks late. exp22 was trained that way from the start. Their differences are within noise in every row, so the bot ships exp25.
 - **exp21, trained with frequent stalls (7.5%), is best only at 7.5% stalls** (4,221). It loses to exp25 and exp22 at every gentler rate, so it only makes sense for a robot that stalls on about 1 move in 13.
-- **Measured lag of 0 ticks:** play exp20 (`--model exp20`, the default).
-- **Measured lag of about 8 ticks, any stall rate up to 2.5%:** play exp25, which leads exp20 by about 1,900–3,800.
-- **Small lag (1–4 ticks): the choice is provisional.** exp20 and exp25 are being scored at 0–2 and 0–4 ticks late, with results due around Friday night ET. That shows where exp25 starts to beat exp20.
+- **Measured lag of 0 ticks:** play exp20 (`--model exp20`, the default), which leads exp25 by about 1,200–1,700.
+- **1–2 ticks:** play either. Their scores are within noise.
+- **About 3 ticks or more, at any stall rate up to 2.5%:** play exp25, which leads exp20 by about 2,900 at 0–4 ticks late and 1,900–3,800 at 0–8.
+- **Unsure:** play exp25. It gives up little if the robot is on time and gains more if it isn't.
+- **The server's fixed ghost rule barely changes this.** The 0–4 row is scored with it ([angry ghosts keep chasing from 20 pellets on](https://github.com/Pacbot-Competition/Pacbot-2/pull/22)), and the other rows without it. Rescored with it, on time and 0–8 ticks late without stalls, exp20 and exp25 moved by about 2% or less.
 
 ## 5. Using the numbers
 
